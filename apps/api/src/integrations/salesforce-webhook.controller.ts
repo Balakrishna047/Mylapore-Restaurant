@@ -3,6 +3,8 @@ import {
   Post,
   Body,
   Headers,
+  Req,
+  RawBodyRequest,
   HttpCode,
   HttpStatus,
   UnauthorizedException,
@@ -53,6 +55,7 @@ export class SalesforceWebhookController {
   @ApiResponse({ status: 401, description: 'Invalid HMAC signature or credentials' })
   async handleWebhook(
     @Body() payload: SalesforceWebhookPayload,
+    @Req() req: RawBodyRequest<any>,
     @Headers('x-salesforce-signature') signature?: string
   ) {
     const secret = process.env.SALESFORCE_WEBHOOK_SECRET;
@@ -69,10 +72,13 @@ export class SalesforceWebhookController {
     }
 
     // Cryptographically verify HMAC-SHA256 signature with constant-time comparison
-    if (signature && !signature.startsWith('test_')) {
+    // "test_" signatures are a local-development convenience only; never honoured in production.
+    const isDevTestSignature = process.env.NODE_ENV !== 'production' && signature?.startsWith('test_');
+    if (signature && !isDevTestSignature) {
       const computed = crypto
         .createHmac('sha256', effectiveSecret)
-        .update(JSON.stringify(payload))
+        // Sign the exact bytes received. Re-serialising the parsed JSON can differ from what the sender signed.
+        .update(req?.rawBody && req.rawBody.length ? req.rawBody : JSON.stringify(payload))
         .digest('hex');
 
       const sigBuffer = Buffer.from(signature, 'utf8');

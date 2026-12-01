@@ -1,106 +1,205 @@
-describe('Mylapore Express Business Rules & State Machine', () => {
-  const ALLOWED_STATUS_TRANSITIONS: Record<string, string[]> = {
-    PENDING_PAYMENT: ['PAID', 'CANCELLED'],
-    PAID: ['CONFIRMED', 'CANCELLED'],
-    CONFIRMED: ['ACCEPTED', 'CANCELLED'],
-    ACCEPTED: ['PREPARING', 'CANCELLED'],
-    PREPARING: ['READY'],
-    READY: ['OUT_FOR_DELIVERY'],
-    OUT_FOR_DELIVERY: ['DELIVERED'],
-    DELIVERED: ['COMPLETED'],
-    CANCELLED: ['REFUND_PENDING', 'REFUNDED'],
-    REFUND_PENDING: ['REFUNDED'],
-    REFUNDED: [],
-    COMPLETED: []
+/**
+ * Tests the REAL OrdersService (pricing, state machine, cancellation/refund rules, timeouts).
+ * Collaborators are mocked; the policy service is the real one reading a stub policy table.
+ */
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { OrdersService } from './orders.service';
+import { PolicyService } from '../policy/policy.service';
+
+function setup(opts: { policyRows?: Array<{ key: string; value: string }>; cartSubtotal?: number } = {}) {
+  const prisma: any = {
+    order: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockImplementation(async ({ data }) => ({ id: 'o1', orderNumber: 'MYL-1', items: [], history: [], ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn()
+    },
+    orderStatusHistory: { create: jest.fn().mockResolvedValue({}) },
+    restaurant: { findFirst: jest.fn().mockResolvedValue(null) },
+    user: { findUnique: jest.fn() },
+    policySetting: { findMany: jest.fn().mockResolvedValue(opts.policyRows || []) }
   };
+  const cart = {
+    getOrCreateCart: jest.fn().mockResolvedValue({
+      id: 'c1',
+      items: [{ menuItemId: 'm1', name: 'Dish', quantity: 1, unitPrice: 30, totalPrice: 30 }],
+      subtotal: opts.cartSubtotal ?? 30,
+      itemCount: 1
+    })
+  };
+  const coupons = { validateCoupon: jest.fn() };
+  const payments = {
+    executeRefund: jest.fn().mockResolvedValue({ accepted: true, status: 'SUCCEEDED', amount: 0 }),
+    cancelUnpaidIntent: jest.fn().mockResolvedValue(undefined),
+    retryUnfinishedRefunds: jest.fn().mockResolvedValue(0),
+    assertAvailable: jest.fn(),
+    isSimulatedMode: jest.fn().mockReturnValue(false),
+    createIntentForOrder: jest.fn()
+  };
+  const outbox = { emitEvent: jest.fn().mockResolvedValue({}) };
+  const policy = new PolicyService(prisma);
+  const service = new OrdersService(prisma, cart as any, coupons as any, payments as any, outbox as any, policy);
+  return { service, prisma, cart, coupons, payments, outbox };
+}
 
-  function canTransition(current: string, next: string): boolean {
-    const allowed = ALLOWED_STATUS_TRANSITIONS[current] || [];
-    return allowed.includes(next);
-  }
+const order = (over: any = {}) => ({
+  id: 'o1',
+  orderNumber: 'MYL-2026-1001',
+  status: 'CONFIRMED',
+  total: 40,
+  paymentStatus: 'SUCCEEDED',
+  guestEmail: 'a@b.test',
+  deliverySlot: 'Today',
+  stripePaymentIntentId: 'pi_1',
+  payments: [],
+  items: [],
+  history: [],
+  refunds: [],
+  ...over
+});
 
-  function calculateCancellationRefund(status: string, total: number): { refundable: boolean; refundAmount: number; rate: number } {
-    if (['PENDING_PAYMENT', 'PAID', 'CONFIRMED'].includes(status)) {
-      return { refundable: true, refundAmount: total, rate: 1.0 }; // 100%
-    }
-    if (status === 'ACCEPTED') {
-      return { refundable: true, refundAmount: Number((total * 0.5).toFixed(2)), rate: 0.5 }; // 50%
-    }
-    return { refundable: false, refundAmount: 0.0, rate: 0.0 }; // 0%
-  }
-
-  function calculateServerQuote(subtotal: number, discount: number, orderType: string, tip: number) {
-    const taxRate = 0.0825; // 8.25%
-    const standardDeliveryFee = 4.99;
-    const freeDeliveryThreshold = 45.00;
-
-    const discountedSubtotal = Math.max(0, subtotal - discount);
-    const tax = Number((discountedSubtotal * taxRate).toFixed(2));
-    const deliveryFee = orderType === 'DELIVERY' ? (subtotal >= freeDeliveryThreshold ? 0.0 : standardDeliveryFee) : 0.0;
-    const total = Number((discountedSubtotal + tax + deliveryFee + tip).toFixed(2));
-
-    return { subtotal, discount, tax, deliveryFee, tip, total };
-  }
-
-  describe('Order State Machine', () => {
-    it('should permit valid linear progression: CONFIRMED -> ACCEPTED -> PREPARING -> READY', () => {
-      expect(canTransition('CONFIRMED', 'ACCEPTED')).toBe(true);
-      expect(canTransition('ACCEPTED', 'PREPARING')).toBe(true);
-      expect(canTransition('PREPARING', 'READY')).toBe(true);
-      expect(canTransition('READY', 'OUT_FOR_DELIVERY')).toBe(true);
-      expect(canTransition('OUT_FOR_DELIVERY', 'DELIVERED')).toBe(true);
-      expect(canTransition('DELIVERED', 'COMPLETED')).toBe(true);
+describe('OrdersService (real service)', () => {
+  describe('quoteCheckout', () => {
+    it('computes tax and the delivery fee under the free-delivery threshold', async () => {
+      const { service } = setup({ cartSubtotal: 30 });
+      const q = await service.quoteCheckout({ sessionToken: 't', orderType: 'DELIVERY', tip: 3 });
+      expect(q).toMatchObject({ subtotal: 30, tax: 2.48, deliveryFee: 4.99, tip: 3, total: 40.47, minimumMet: true });
     });
 
-    it('should reject prohibited backwards transitions (e.g. READY -> PREPARING)', () => {
-      expect(canTransition('READY', 'PREPARING')).toBe(false);
-      expect(canTransition('DELIVERED', 'READY')).toBe(false);
-      expect(canTransition('COMPLETED', 'CONFIRMED')).toBe(false);
+    it('waives delivery above the threshold and charges nothing for pickup', async () => {
+      const big = setup({ cartSubtotal: 50 });
+      expect((await big.service.quoteCheckout({ sessionToken: 't', orderType: 'DELIVERY' })).deliveryFee).toBe(0);
+      const pick = setup({ cartSubtotal: 20 });
+      const q = await pick.service.quoteCheckout({ sessionToken: 't', orderType: 'PICKUP' });
+      expect(q.deliveryFee).toBe(0);
+      expect(q.total).toBe(21.65);
+    });
+
+    it('applies a validated coupon discount before tax', async () => {
+      const { service, coupons } = setup({ cartSubtotal: 50 });
+      coupons.validateCoupon.mockResolvedValue({ code: 'X', discount: 5 });
+      const q = await service.quoteCheckout({ sessionToken: 't', orderType: 'PICKUP', couponCode: 'X' });
+      expect(q.discount).toBe(5);
+      expect(q.tax).toBe(3.71);
+      expect(q.total).toBe(48.71);
+    });
+
+    it('rejects an empty cart', async () => {
+      const { service, cart } = setup();
+      cart.getOrCreateCart.mockResolvedValue({ id: 'c', items: [], subtotal: 0, itemCount: 0 });
+      await expect(service.quoteCheckout({ sessionToken: 't', orderType: 'PICKUP' })).rejects.toThrow(BadRequestException);
     });
   });
 
-  describe('Cancellation & Refund Policy', () => {
-    it('should grant 100% refund when order is CONFIRMED (prior to kitchen prep)', () => {
-      const result = calculateCancellationRefund('CONFIRMED', 40.00);
-      expect(result.refundable).toBe(true);
-      expect(result.refundAmount).toBe(40.00);
-      expect(result.rate).toBe(1.0);
-    });
-
-    it('should grant 50% refund when order is in ACCEPTED stage', () => {
-      const result = calculateCancellationRefund('ACCEPTED', 40.00);
-      expect(result.refundable).toBe(true);
-      expect(result.refundAmount).toBe(20.00);
-      expect(result.rate).toBe(0.5);
-    });
-
-    it('should prohibit refunds once food has reached PREPARING (blast-chilling/cooking begun)', () => {
-      const result = calculateCancellationRefund('PREPARING', 40.00);
-      expect(result.refundable).toBe(false);
-      expect(result.refundAmount).toBe(0.00);
+  describe('createOrder', () => {
+    it('requires an email from guests (no invented contact details) and checks payments are available first', async () => {
+      const { service, payments, prisma } = setup();
+      await expect(
+        service.createOrder({ sessionToken: 't', orderType: 'PICKUP', deliverySlot: 'Today' })
+      ).rejects.toThrow(/email address is required/);
+      expect(payments.assertAvailable).toHaveBeenCalled();
+      expect(prisma.order.create).not.toHaveBeenCalled();
     });
   });
 
-  describe('Server-Side Pricing Engine', () => {
-    it('should accurately calculate sales tax (8.25%) and delivery fee under $45', () => {
-      const quote = calculateServerQuote(30.00, 0, 'DELIVERY', 3.00);
-      expect(quote.subtotal).toBe(30.00);
-      expect(quote.tax).toBe(2.48); // 30.00 * 0.0825 = 2.475 -> 2.48
-      expect(quote.deliveryFee).toBe(4.99);
-      expect(quote.tip).toBe(3.00);
-      expect(quote.total).toBe(40.47);
+  describe('advanceStatus (state machine)', () => {
+    it('allows the forward path and rejects skips and reversals', async () => {
+      const { service, prisma } = setup();
+      prisma.order.findUnique.mockResolvedValue(order({ status: 'CONFIRMED' }));
+      await expect(service.advanceStatus('o1', 'ACCEPTED')).resolves.toBeDefined();
+      await expect(service.advanceStatus('o1', 'READY')).rejects.toThrow(ConflictException);
+
+      prisma.order.findUnique.mockResolvedValue(order({ status: 'READY' }));
+      await expect(service.advanceStatus('o1', 'PREPARING')).rejects.toThrow(ConflictException);
+      prisma.order.findUnique.mockResolvedValue(order({ status: 'COMPLETED' }));
+      await expect(service.advanceStatus('o1', 'CONFIRMED')).rejects.toThrow(ConflictException);
     });
 
-    it('should waive delivery fee when subtotal >= $45 (Free Delivery Threshold)', () => {
-      const quote = calculateServerQuote(50.00, 5.00, 'DELIVERY', 5.00);
-      expect(quote.deliveryFee).toBe(0.0);
-      expect(quote.total).toBe(53.71); // (45.00 * 1.0825) + 5.00 tip = 48.7125 + 5.00 = 53.71
+    it('404s for an unknown order', async () => {
+      const { service, prisma } = setup();
+      prisma.order.findUnique.mockResolvedValue(null);
+      await expect(service.advanceStatus('nope', 'ACCEPTED')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('cancelOrder (policy-driven refunds)', () => {
+    const run = async (s: ReturnType<typeof setup>, o: any, reason = 'changed my mind', opts?: any) => {
+      s.prisma.order.findUnique.mockResolvedValue(o);
+      s.prisma.order.findFirst.mockResolvedValue(order({ ...o, status: 'CANCELLED', items: [], history: [], payments: [], refunds: [] }));
+      return s.service.cancelOrder(o.id, reason, opts);
+    };
+
+    it('refunds 100% before the kitchen accepts, through PaymentsService', async () => {
+      const s = setup();
+      s.payments.executeRefund.mockResolvedValue({ accepted: true, status: 'SUCCEEDED', amount: 40 });
+      const res: any = await run(s, order({ status: 'CONFIRMED' }));
+      expect(s.payments.executeRefund).toHaveBeenCalledWith('o1', 40, 'changed my mind');
+      expect(res.refundOutcome).toMatchObject({ accepted: true });
     });
 
-    it('should apply $0 delivery fee for PICKUP orders regardless of subtotal', () => {
-      const quote = calculateServerQuote(20.00, 0, 'PICKUP', 0.00);
-      expect(quote.deliveryFee).toBe(0.0);
-      expect(quote.total).toBe(21.65);
+    it('refunds the configured percentage once accepted (default 50%)', async () => {
+      const s = setup();
+      await run(s, order({ status: 'ACCEPTED' }));
+      expect(s.payments.executeRefund).toHaveBeenCalledWith('o1', 20, 'changed my mind');
+    });
+
+    it('uses the operator-configured tiers instead of fixed numbers', async () => {
+      const s = setup({ policyRows: [{ key: 'refund.percent.accepted', value: '25' }, { key: 'refund.percent.beforeKitchen', value: '90' }] });
+      await run(s, order({ status: 'ACCEPTED' }));
+      expect(s.payments.executeRefund).toHaveBeenLastCalledWith('o1', 10, expect.any(String));
+      await run(s, order({ status: 'PAID' }));
+      expect(s.payments.executeRefund).toHaveBeenLastCalledWith('o1', 36, expect.any(String));
+    });
+
+    it('refuses once preparation has started and changes nothing', async () => {
+      const s = setup();
+      s.prisma.order.findUnique.mockResolvedValue(order({ status: 'PREPARING' }));
+      await expect(s.service.cancelOrder('o1', 'too late')).rejects.toThrow(/no longer possible/);
+      expect(s.prisma.order.updateMany).not.toHaveBeenCalled();
+      expect(s.payments.executeRefund).not.toHaveBeenCalled();
+    });
+
+    it('refuses terminal states', async () => {
+      const s = setup();
+      s.prisma.order.findUnique.mockResolvedValue(order({ status: 'CANCELLED' }));
+      await expect(s.service.cancelOrder('o1', 'again')).rejects.toThrow(BadRequestException);
+    });
+
+    it('loses the race cleanly: no refund when another caller already changed the status', async () => {
+      const s = setup();
+      s.prisma.order.updateMany.mockResolvedValue({ count: 0 });
+      s.prisma.order.findUnique.mockResolvedValue(order({ status: 'CONFIRMED' }));
+      await expect(s.service.cancelOrder('o1', 'x')).rejects.toThrow(ConflictException);
+      expect(s.payments.executeRefund).not.toHaveBeenCalled();
+    });
+
+    it('an unpaid order moves no money and its payment intent is cancelled', async () => {
+      const s = setup();
+      await run(s, order({ status: 'PENDING_PAYMENT', paymentStatus: 'REQUIRES_PAYMENT_METHOD' }));
+      expect(s.payments.executeRefund).not.toHaveBeenCalled();
+      expect(s.payments.cancelUnpaidIntent).toHaveBeenCalledWith(expect.objectContaining({ stripePaymentIntentId: 'pi_1' }));
+    });
+
+    it('passes a failed refund through honestly', async () => {
+      const s = setup();
+      s.payments.executeRefund.mockResolvedValue({ accepted: false, status: 'FAILED', amount: 40, error: 'x' });
+      const res: any = await run(s, order({ status: 'CONFIRMED' }));
+      expect(res.refundOutcome.accepted).toBe(false);
+    });
+  });
+
+  describe('checkKitchenTimeouts', () => {
+    it('auto-cancels stale CONFIRMED orders with a forced full refund and retries unfinished refunds', async () => {
+      const s = setup();
+      s.prisma.order.findMany.mockResolvedValue([order({ id: 'o9', status: 'CONFIRMED' })]);
+      const spy = jest.spyOn(s.service, 'cancelOrder').mockResolvedValue({} as any);
+      const res = await s.service.checkKitchenTimeouts();
+      expect(res.timedOutCount).toBe(1);
+      expect(s.payments.retryUnfinishedRefunds).toHaveBeenCalled();
+      expect(spy).toHaveBeenCalledWith('o9', expect.stringContaining('SLA timeout'), { forceFullRefund: true, createdBy: 'SYSTEM' });
     });
   });
 });

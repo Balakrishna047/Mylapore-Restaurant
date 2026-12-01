@@ -88,7 +88,7 @@ export default function RegisterPage() {
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="(925) 238-3736"
+                placeholder="Phone number"
                 className="w-full pl-10 pr-4 py-2.5 text-xs bg-[#FAF4E8]/50 border border-[#E7DFD5] rounded-xl focus:outline-hidden focus:border-[#C8851A]"
               />
             </div>

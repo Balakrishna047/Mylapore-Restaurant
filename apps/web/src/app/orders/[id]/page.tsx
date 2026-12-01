@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import { getOrderAccess, saveOrderAccess } from '@/lib/orderAccess';
 import { useToast } from '@/context/ToastContext';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -49,10 +50,15 @@ export default function OrderTrackingPage() {
   const [cancelReason, setCancelReason] = useState('Changed plans');
   const [actionLoading, setActionLoading] = useState(false);
 
-  const fetchOrder = async () => {
+  const fetchOrder = async (silent = false) => {
     try {
-      setLoading(true);
-      const data = await api.getOrder(idOrNumber);
+      if (!silent) setLoading(true);
+      // Signed-in owners are recognised by their session; guests by the proof saved at checkout or lookup.
+      const data = await api.getOrder(idOrNumber, getOrderAccess(idOrNumber));
+      if (data?.accessToken) {
+        saveOrderAccess(idOrNumber, { token: data.accessToken });
+        if (data.orderNumber) saveOrderAccess(data.orderNumber, { token: data.accessToken });
+      }
       setOrder(data);
       setError(null);
     } catch (err: any) {
@@ -64,16 +70,33 @@ export default function OrderTrackingPage() {
 
   useEffect(() => {
     fetchOrder();
-    const interval = setInterval(fetchOrder, 10000);
+    const interval = setInterval(() => fetchOrder(true), 10000);
     return () => clearInterval(interval);
   }, [idOrNumber]);
+
+  // Awaiting payment: poll every 3s (up to ~2 min) until the server webhook changes the status.
+  // Stripe redirect params (payment_intent_client_secret / redirect_status) are deliberately ignored:
+  // only the API order status counts as proof of payment.
+  const isAwaitingPayment = order?.status === 'PENDING_PAYMENT';
+  useEffect(() => {
+    if (!isAwaitingPayment) return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt > 120000) {
+        clearInterval(timer);
+        return;
+      }
+      fetchOrder(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isAwaitingPayment, idOrNumber]);
 
   const handleReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!order) return;
     try {
       setActionLoading(true);
-      await api.rescheduleOrder(order.id, newSlot, rescheduleReason);
+      await api.rescheduleOrder(order.id, newSlot, rescheduleReason, getOrderAccess(idOrNumber));
       setShowReschedule(false);
       toast.success('Order Rescheduled', `Delivery slot updated to ${newSlot}`);
       await fetchOrder();
@@ -89,9 +112,9 @@ export default function OrderTrackingPage() {
     if (!order) return;
     try {
       setActionLoading(true);
-      await api.cancelOrder(order.id, cancelReason);
+      await api.cancelOrder(order.id, cancelReason, getOrderAccess(idOrNumber));
       setShowCancel(false);
-      toast.info('Order Cancelled', 'Refund processing submitted to Stripe.');
+      toast.info('Order Cancelled', 'Your cancellation has been recorded. Any refund due will be processed by the restaurant.');
       await fetchOrder();
     } catch (err: any) {
       toast.error('Cancellation Failed', err.message || 'Could not cancel order.');
@@ -114,7 +137,8 @@ export default function OrderTrackingPage() {
       <div className="max-w-4xl 3xl:max-w-5xl mx-auto px-4 py-20 text-center">
         <h2 className="font-serif font-bold text-2xl text-foreground mb-3">Order not found</h2>
         <p className="text-xs text-muted-foreground mb-6">
-          {error || 'Please check your order reference number.'}
+          We couldn&apos;t open this order. Sign in to the account that placed it, or go to{' '}
+          <Link href="/orders" className="underline">Track Order</Link> and enter the order number with the email used at checkout.
         </p>
         <Link
           href="/"
@@ -128,6 +152,13 @@ export default function OrderTrackingPage() {
 
   const currentStageIndex = ORDER_STAGES.findIndex((s) => s.key === order.status);
   const isCancelled = ['CANCELLED', 'REFUND_PENDING', 'REFUNDED'].includes(order.status);
+  const orderAny = order as any;
+  const refunds: Array<{ amount?: number; status?: string }> = Array.isArray(orderAny.refunds) ? orderAny.refunds : [];
+  const hasSucceededRefund = refunds.some((r) => r.status === 'SUCCEEDED') || order.paymentStatus === 'REFUNDED';
+  const isDemoPayment = !!order.stripePaymentIntentId?.startsWith('pi_sim_');
+  const wasPaid = ['PAID', 'SUCCEEDED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(order.paymentStatus as string) || refunds.length > 0;
+  const isPaid = ['PAID', 'SUCCEEDED'].includes(order.paymentStatus as string);
+  const awaitingPayment = order.status === 'PENDING_PAYMENT';
 
   return (
     <div className="min-h-screen bg-background py-8 transition-colors duration-200">
@@ -191,8 +222,21 @@ export default function OrderTrackingPage() {
           </div>
         </div>
 
+        {awaitingPayment && (
+          <div role="status" className="bg-warning/10 border border-warning/30 p-5 rounded-2xl text-xs space-y-1">
+            <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+              <Clock className="w-4 h-4 text-warning animate-pulse" />
+              <span>Awaiting payment confirmation</span>
+            </div>
+            <p className="text-muted-foreground leading-relaxed">
+              We are waiting for your payment to be confirmed. This page updates automatically; your order is
+              only confirmed once the payment provider confirms it. If you just paid, this usually takes a few seconds.
+            </p>
+          </div>
+        )}
+
         {/* Live Step Tracker */}
-        {!isCancelled ? (
+        {awaitingPayment ? null : !isCancelled ? (
           <div className="bg-surface p-6 sm:p-8 rounded-3xl border border-border shadow-xs space-y-6">
             <h3 className="font-serif font-bold text-base text-foreground">
               Live Order Progress
@@ -252,7 +296,13 @@ export default function OrderTrackingPage() {
               <span>This order has been cancelled</span>
             </div>
             <p className="text-xs leading-relaxed">
-              Your refund entitlement has been calculated and submitted to Stripe for processing.
+              {isDemoPayment
+                ? 'This was a demo order: no card was charged, so there is nothing to refund.'
+                : hasSucceededRefund
+                ? 'Your refund has been issued. It may take a few business days to appear on your statement.'
+                : wasPaid
+                ? 'Your refund is pending and is being processed by the restaurant. You will be notified once it is issued.'
+                : 'This order was cancelled before payment was completed, so nothing was charged.'}
             </p>
           </div>
         )}
@@ -322,13 +372,17 @@ export default function OrderTrackingPage() {
                 <span className="text-foreground">${order.tip.toFixed(2)}</span>
               </div>
               <div className="flex justify-between font-serif font-bold text-sm text-foreground pt-2 border-t border-border">
-                <span>Total Paid</span>
+                <span>{isPaid ? 'Total Paid' : 'Order Total'}</span>
                 <span className="text-primary">${order.total.toFixed(2)}</span>
               </div>
             </div>
 
-            <div className="pt-2 text-[11px] text-success bg-success/10 p-2.5 rounded-xl border border-success/20">
-              ✓ Paid securely via Stripe (Status: {order.paymentStatus})
+            <div className={`pt-2 text-[11px] p-2.5 rounded-xl border ${isPaid || isDemoPayment ? 'text-success bg-success/10 border-success/20' : 'text-muted-foreground bg-surface-muted border-border'}`}>
+              {isDemoPayment
+                ? `Demo payment - no card was charged (Status: ${order.paymentStatus})`
+                : isPaid
+                ? `Paid via Stripe (Status: ${order.paymentStatus})`
+                : `Payment status: ${order.paymentStatus}`}
             </div>
           </div>
         </div>
@@ -427,9 +481,9 @@ export default function OrderTrackingPage() {
             <span className="font-bold">Refund Policy Breakdown:</span>
             <p>
               {order.status === 'CONFIRMED' || order.status === 'PAID'
-                ? 'Your order is currently CONFIRMED. You are entitled to a 100% full refund.'
+                ? 'Your order is currently CONFIRMED. Per our policy it is eligible for a full refund, which the restaurant processes after cancellation.'
                 : order.status === 'ACCEPTED'
-                ? 'Your order has been ACCEPTED by the kitchen. You are entitled to a 50% refund.'
+                ? 'Your order has been ACCEPTED by the kitchen. Per our policy it is eligible for a 50% refund, processed by the restaurant after cancellation.'
                 : 'Order is already being blast-chilled; refunds are non-negotiable.'}
             </p>
           </div>

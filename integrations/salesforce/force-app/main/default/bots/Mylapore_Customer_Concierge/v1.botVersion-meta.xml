@@ -5,7 +5,7 @@
     <botDialogs>
         <botSteps>
             <botMessages>
-                <message>Welcome to Mylapore! I&apos;m your personal culinary concierge. I can help you explore our South Indian menu, place an order, learn about our blast-chill freshness process, or check on an existing order. How can I assist you today?</message>
+                <message>Welcome to Mylapore! I&apos;m your personal culinary concierge. I can help you explore our South Indian menu and learn about our blast-chill freshness process. Orders are placed on our website checkout; I cannot place orders or take payment. How can I assist you today?</message>
                 <messageIdentifier>d5ceaa64-875e-41ae-9dba-6c6dfeac4a01</messageIdentifier>
             </botMessages>
             <stepIdentifier>49b99310-1b66-4edb-b22c-3ca2724aad67</stepIdentifier>

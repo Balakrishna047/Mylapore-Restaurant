@@ -7,6 +7,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
   private logger = new Logger(OutboxService.name);
   private timer: NodeJS.Timeout | null = null;
   private isProcessing = false;
+  /** How long one instance owns an event while delivering it. */
+  private static readonly LEASE_MS = 2 * 60 * 1000;
 
   constructor(
     private prisma: PrismaService,
@@ -73,7 +75,17 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
 
       this.logger.log(`[Outbox Worker] Sweeping ${events.length} pending integration events...`);
 
+      let handled = 0;
       for (const event of events) {
+        // Claim the event with a lease before doing any work. Only one API instance wins this atomic
+        // update (status/nextRetryAt are re-checked), so Salesforce never receives the same event twice
+        // from two instances. If this instance crashes, the lease expires and the event is retried.
+        const claim = await this.prisma.integrationEvent.updateMany({
+          where: { id: event.id, status: 'PENDING', nextRetryAt: { lte: new Date() } },
+          data: { nextRetryAt: new Date(Date.now() + OutboxService.LEASE_MS) }
+        });
+        if (claim.count !== 1) continue;
+        handled++;
         try {
           const payload = JSON.parse(event.payload);
 
@@ -165,7 +177,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      return events.length;
+      return handled;
     } catch (e: any) {
       this.logger.error(`Error in outbox processing loop: ${e.message}`);
       return 0;

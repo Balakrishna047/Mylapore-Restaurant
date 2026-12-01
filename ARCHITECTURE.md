@@ -9,6 +9,19 @@
 
 ---
 
+## 0. Implementation status (verified against the code, 2026-11-24)
+
+The sections below describe the target architecture. Where they differ, **this section is the truth**:
+
+- **No `apps/worker`, no BullMQ, no Redis in code.** `docker-compose.yml` starts only PostgreSQL (the unused Redis container was removed). Background work runs inside the API process: the transactional outbox poller (`OutboxService`, 15 s) and the kitchen-timeout / refund-retry sweep (`OrdersService`, 60 s). Status changes and refund attempts are idempotent/atomic so extra instances do not double-process.
+- **Order access control exists**: staff roles see all orders; a signed-in customer sees their own; a guest proves ownership with the HMAC access token issued at checkout, or (read-only lookup) the checkout email. Everyone else gets 404. Salesforce `/agent/*` order actions additionally require the customer's email to match the order.
+- **Payments**: Stripe PaymentIntent + Payment Element on the storefront; orders are confirmed only by the verified webhook. Refunds call Stripe and are recorded in `Refund` rows (`FAILED` rows are retried). Demo mode exists only without a Stripe key.
+- **Chat**: the per-session turn lock (`ChatSession.lockedUntil`) and the Agent API session/sequence (`agentSessionId`, `agentSequence`) live in PostgreSQL, so several API instances can serve one conversation. Each Agentforce message carries the Agent API variables `session_ref` and `turn_token`; neither is sent to the browser. Display blocks can be read only with the owning session's token. On timeout/failure the turn degrades to `SIMPLE_MENU`.
+- **Policy answers** (refund tiers, delivery, freshness, reheating, catering) come from `PolicySetting` rows via `PolicyService`; they are not hardcoded.
+- **Not implemented**: the gateway verifies `turn_token` (x-turn-token) when presented, but Salesforce does not forward it yet, so enforcement stays opt-in via AGENT_TURN_TOKEN_MODE; Stripe disputes are only recorded for staff (no automated evidence or refund); coupon usage is not counted (orders do not store the coupon code); the Concierge cannot place orders (the `MylaporePlaceOrderAction` Apex class was removed; orders are placed on the website checkout).
+
+---
+
 ## 1. Executive Summary & Architectural Tenets
 Mylapore Express is an authentic South Indian enterprise culinary e-commerce platform architected according to **Spec-Driven Development (SDD)** and strict **zero-hallucination operational boundaries**:
 

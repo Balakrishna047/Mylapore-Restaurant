@@ -16,6 +16,8 @@
     "build:api": "pnpm --filter \"./packages/*\" build && pnpm --filter @mylapore/api prisma:generate:pg && pnpm --filter @mylapore/api build",
     "build:web": "pnpm --filter \"./packages/*\" build && pnpm --filter @mylapore/web build",
     "db:push:pg": "pnpm --filter @mylapore/api prisma:push:pg",
+    "db:migrate:deploy": "pnpm --filter @mylapore/api prisma:migrate:deploy:pg",
+    "db:import-menu": "node apps/api/dist/prisma/import-menu.js",
     "db:seed": "node apps/api/dist/prisma/seed.js",
     "test": "pnpm --filter @mylapore/api test",
     "test:e2e": "pnpm --filter @mylapore/web test:e2e",

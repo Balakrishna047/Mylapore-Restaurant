@@ -4,6 +4,14 @@ import * as bcrypt from 'bcryptjs';
 const prisma = new PrismaClient();
 
 async function main() {
+  // SAFETY: this DEVELOPMENT seed deletes users, orders and coupons and creates demo accounts with a
+  // well-known password. It never runs in production. Production data comes from the one-time
+  // import script (src/prisma/import-menu.ts) and the admin UI.
+  if (process.env.NODE_ENV === 'production') {
+    console.error('Refusing to seed: this is the development seed and NODE_ENV=production. Use import-menu instead. No data was changed.');
+    return;
+  }
+
   console.log('🌱 Starting comprehensive Mylapore Express database seed...');
 
   // 1. Restaurant Info
@@ -26,9 +34,23 @@ async function main() {
     }
   });
 
+  // 1b. Policy settings (DEVELOPMENT sample copy; production values are set by the operator in the admin UI)
+  const devPolicies: Record<string, string> = {
+    'refund.percent.beforeKitchen': '100',
+    'refund.percent.accepted': '50',
+    'policy.freshness': 'SAMPLE (dev): dishes are blast-chilled after cooking. Keep refrigerated; consume within the days printed on your package.',
+    'policy.reheating': 'SAMPLE (dev): reheat thoroughly to 165°F (74°C) on the stovetop or in the microwave before eating.',
+    'policy.delivery': 'SAMPLE (dev): delivery area, days and time slots are configured by the restaurant.',
+    'policy.catering': 'SAMPLE (dev): contact the restaurant for catering and bulk-order lead times.'
+  };
+  for (const [key, value] of Object.entries(devPolicies)) {
+    await prisma.policySetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+  }
+
   // 2. Users (Admin, Staff, Customer)
   await prisma.user.deleteMany();
-  const passwordHash = await bcrypt.hash('Password123!', 10);
+  // Demo accounts use a well-known password ONLY outside production.
+  const passwordHash = await bcrypt.hash(process.env.SEED_ADMIN_PASSWORD || 'Password123!', 10);
 
   const superAdmin = await prisma.user.create({
     data: {
@@ -115,7 +137,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 12.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546797/mylapore-express/dishes/curries-coconut-spiced-south-indian-veg-kurma.webp',
-      orderCountBadge: '1,000+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']),
       spiceLevel: 'MEDIUM',
@@ -123,8 +144,6 @@ async function main() {
       ingredients: JSON.stringify(['Carrots', 'Beans', 'Potatoes', 'Green Peas', 'Fresh Coconut', 'Poppy Seeds', 'Fennel', 'Cloves', 'Cinnamon', 'Cardamom']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Refrigerate at <=40°F (4°C). Simmer on low heat in a saucepan for 3 minutes.',
-      rating: 5.0,
-      reviewCount: 112,
       variants: [{ name: 'Regular (16 oz)', price: 12.49, servesCount: 2 }]
     },
     {
@@ -134,7 +153,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 11.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546802/mylapore-express/dishes/curries-drumstick-leaves-lentil-murungai-keerai-kootu.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -142,8 +160,6 @@ async function main() {
       ingredients: JSON.stringify(['Fresh Drumstick Leaves', 'Moong Dal', 'Fresh Coconut Paste', 'Cumin Seeds', 'Mustard Seeds', 'Curry Leaves']),
       nutritionServing: '1 cup (200 g)',
       reheatingInstructions: 'Microwave for 2 minutes or warm in a pot over medium flame.',
-      rating: 4.8,
-      reviewCount: 64,
       variants: [{ name: 'Regular (16 oz)', price: 11.49, servesCount: 2 }]
     },
     {
@@ -153,7 +169,6 @@ async function main() {
       categoryId: catMap.get('rice')!,
       basePrice: 9.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549175/mylapore-express/dishes/rice-temple-style-tamarind-puliyodarai.jpg',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN']),
       spiceLevel: 'MEDIUM',
@@ -161,8 +176,6 @@ async function main() {
       ingredients: JSON.stringify(['Sona Masoori Rice', 'Tamarind Pulp', 'Peanuts', 'Sesame Oil', 'Fenugreek Powder', 'Curry Leaves', 'Mustard']),
       nutritionServing: '1 cup (180 g)',
       reheatingInstructions: 'Best enjoyed warm or at room temperature. Microwave for 60 seconds.',
-      rating: 4.9,
-      reviewCount: 95,
       variants: [{ name: 'Portion (16 oz)', price: 9.99, servesCount: 1 }]
     },
     {
@@ -172,7 +185,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 11.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549171/mylapore-express/dishes/curries-turkey-berry-tamarind-vathal-kuzhambu.jpg',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN']),
       spiceLevel: 'EXTRA_HOT',
@@ -180,8 +192,6 @@ async function main() {
       ingredients: JSON.stringify(['Sundakkai Vathal', 'Tamarind Juice', 'Cold Pressed Gingelly Oil', 'Sambar Masala', 'Asafoetida', 'Curry Leaves']),
       nutritionServing: '1/2 cup (120 g)',
       reheatingInstructions: 'Heat thoroughly in pan until bubbling hot. Serve with steamed rice and ghee.',
-      rating: 5.0,
-      reviewCount: 88,
       variants: [{ name: 'Regular (16 oz)', price: 11.99, servesCount: 3 }]
     },
     {
@@ -191,7 +201,6 @@ async function main() {
       categoryId: catMap.get('rice')!,
       basePrice: 10.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546789/mylapore-express/dishes/rice-mysore-spiced-vegetable-bisi-bele-bath.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'HOT',
@@ -199,8 +208,6 @@ async function main() {
       ingredients: JSON.stringify(['Rice', 'Toor Dal', 'French Beans', 'Carrots', 'Bisi Bele Bath Podi', 'Pure Desi Ghee', 'Cashews', 'Curry Leaves']),
       nutritionServing: '1 cup (220 g)',
       reheatingInstructions: 'Microwave for 2 minutes or stir on low flame with a spoonful of ghee.',
-      rating: 4.9,
-      reviewCount: 130,
       variants: [{ name: 'Regular (16 oz)', price: 10.99, servesCount: 1 }]
     },
     {
@@ -210,7 +217,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 10.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546797/mylapore-express/dishes/curries-spicy-roasted-potato-kara-kari.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN']),
       spiceLevel: 'HOT',
@@ -218,8 +224,6 @@ async function main() {
       ingredients: JSON.stringify(['Potatoes', 'Cold-pressed Sesame Oil', 'Mustard Seeds', 'Curry Leaves', 'Red Chili Powder', 'Asafoetida', 'Himalayan Pink Salt', 'Turmeric']),
       nutritionServing: '1/2 cup (80 g)',
       reheatingInstructions: 'Refrigerate at <=40°F (4°C). Empty into a stovetop pan and crisp for 3-4 minutes on medium heat, or microwave 90 seconds.',
-      rating: 4.9,
-      reviewCount: 48,
       variants: [
         { name: 'Regular (16 oz)', price: 10.99, servesCount: 2 },
         { name: 'Family (32 oz)', price: 19.99, servesCount: 4 }
@@ -232,7 +236,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 10.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546801/mylapore-express/dishes/curries-chayote-moong-dal-chow-chow-kootu.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN']),
       spiceLevel: 'MILD',
@@ -240,8 +243,6 @@ async function main() {
       ingredients: JSON.stringify(['Chow Chow (Chayote)', 'Moong Dal', 'Coconut', 'Cumin Seeds', 'Mustard Seeds', 'Curry Leaves']),
       nutritionServing: '1 cup (200 g)',
       reheatingInstructions: 'Warm in pot for 2-3 minutes.',
-      rating: 4.7,
-      reviewCount: 35,
       variants: [{ name: 'Regular (16 oz)', price: 10.49, servesCount: 2 }]
     },
     {
@@ -251,7 +252,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 11.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546799/mylapore-express/dishes/curries-steamed-lentil-crumble-beans-usili.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN']),
       spiceLevel: 'MEDIUM',
@@ -259,8 +259,6 @@ async function main() {
       ingredients: JSON.stringify(['Green Beans', 'Toor Dal', 'Chana Dal', 'Dry Red Chilies', 'Asafoetida', 'Mustard Seeds']),
       nutritionServing: '1/2 cup (90 g)',
       reheatingInstructions: 'Heat in a flat skillet for 2 minutes to restore the fluffy lentil texture.',
-      rating: 4.9,
-      reviewCount: 52,
       variants: [{ name: 'Regular (16 oz)', price: 11.99, servesCount: 2 }]
     },
     {
@@ -270,7 +268,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 12.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546802/mylapore-express/dishes/curries-andhra-stuffed-baby-brinjal-guttivankaya-kura.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']),
       spiceLevel: 'HOT',
@@ -278,8 +275,6 @@ async function main() {
       ingredients: JSON.stringify(['Baby Purple Eggplants', 'Roasted Peanuts', 'Sesame Seeds', 'Coriander Seeds', 'Tamarind', 'Red Chilies']),
       nutritionServing: '1 cup (220 g)',
       reheatingInstructions: 'Simmer on low in a covered saucepan for 3-4 minutes.',
-      rating: 5.0,
-      reviewCount: 46,
       variants: [{ name: 'Regular (16 oz)', price: 12.99, servesCount: 2 }]
     },
     {
@@ -289,7 +284,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 9.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546800/mylapore-express/dishes/curries-coconut-tempered-french-beans-poriyal.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN']),
       spiceLevel: 'MILD',
@@ -297,8 +291,6 @@ async function main() {
       ingredients: JSON.stringify(['Green Beans', 'Fresh Grated Coconut', 'Urad Dal', 'Mustard Seeds', 'Curry Leaves']),
       nutritionServing: '1/2 cup (80 g)',
       reheatingInstructions: 'Warm on pan for 90 seconds.',
-      rating: 4.8,
-      reviewCount: 29,
       variants: [{ name: 'Regular (16 oz)', price: 9.99, servesCount: 2 }]
     },
 
@@ -310,7 +302,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 11.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546804/mylapore-express/dishes/curries-north-indian-punjabi-chole.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']),
       spiceLevel: 'HOT',
@@ -318,8 +309,6 @@ async function main() {
       ingredients: JSON.stringify(['Kabuli Chana', 'Tomatoes', 'Onions', 'Amchur', 'Ginger', 'Garam Masala']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Heat in saucepan or microwave for 2 minutes.',
-      rating: 4.8,
-      reviewCount: 71,
       variants: [{ name: 'Regular (16 oz)', price: 11.99, servesCount: 2 }]
     },
     {
@@ -329,7 +318,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 13.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546808/mylapore-express/dishes/curries-spinach-greens-cottage-cheese-saag-paneer.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -337,8 +325,6 @@ async function main() {
       ingredients: JSON.stringify(['Paneer (Cottage Cheese)', 'Fresh Spinach', 'Heavy Cream', 'Garlic', 'Ginger', 'Kasuri Methi']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Heat slowly on low flame to maintain soft paneer texture.',
-      rating: 4.9,
-      reviewCount: 84,
       variants: [{ name: 'Regular (16 oz)', price: 13.49, servesCount: 2 }]
     },
     {
@@ -348,7 +334,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 11.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546803/mylapore-express/dishes/curries-kala-chana-black-channa-masala.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']),
       spiceLevel: 'HOT',
@@ -356,8 +341,6 @@ async function main() {
       ingredients: JSON.stringify(['Black Kala Chana', 'Tomatoes', 'Ginger', 'Garam Masala', 'Cumin']),
       nutritionServing: '1 cup (220 g)',
       reheatingInstructions: 'Heat thoroughly in pan or microwave.',
-      rating: 4.8,
-      reviewCount: 42,
       variants: [{ name: 'Regular (16 oz)', price: 11.49, servesCount: 2 }]
     },
     {
@@ -367,7 +350,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 12.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546806/mylapore-express/dishes/curries-cottage-cheese-peas-matar-paneer.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -375,8 +357,6 @@ async function main() {
       ingredients: JSON.stringify(['Fresh Paneer', 'Green Peas', 'Tomato Puree', 'Cashew Paste', 'Garam Masala']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Warm gently in pot for 3 minutes.',
-      rating: 4.9,
-      reviewCount: 55,
       variants: [{ name: 'Regular (16 oz)', price: 12.99, servesCount: 2 }]
     },
     {
@@ -386,7 +366,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 10.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546805/mylapore-express/dishes/curries-slow-simmered-kashmiri-rajma.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -394,8 +373,6 @@ async function main() {
       ingredients: JSON.stringify(['Red Kidney Beans', 'Onions', 'Tomatoes', 'Ginger', 'Spices']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Simmer on stovetop. Serve with steamed basmati rice.',
-      rating: 4.8,
-      reviewCount: 63,
       variants: [{ name: 'Regular (16 oz)', price: 10.99, servesCount: 2 }]
     },
     {
@@ -405,7 +382,6 @@ async function main() {
       categoryId: catMap.get('curries')!,
       basePrice: 13.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546807/mylapore-express/dishes/curries-fenugreek-cottage-cheese-methi-paneer.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -413,8 +389,6 @@ async function main() {
       ingredients: JSON.stringify(['Paneer', 'Fresh Fenugreek (Methi)', 'Onion-Tomato Gravy', 'Cream', 'Spices']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Warm slowly in saucepan for 2-3 minutes.',
-      rating: 4.9,
-      reviewCount: 38,
       variants: [{ name: 'Regular (16 oz)', price: 13.49, servesCount: 2 }]
     },
 
@@ -426,7 +400,6 @@ async function main() {
       categoryId: catMap.get('batters')!,
       basePrice: 7.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546779/mylapore-express/dishes/batters-stoneground-fresh-idly-batter.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'JAIN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -434,8 +407,6 @@ async function main() {
       ingredients: JSON.stringify(['Idly Rice', 'Whole Urad Dal', 'Fenugreek Seeds', 'RO Water', 'Salt']),
       nutritionServing: '2 Idlies (100 g batter)',
       reheatingInstructions: 'Steam in idly cooker for 10-12 minutes on high flame.',
-      rating: 5.0,
-      reviewCount: 210,
       variants: [{ name: 'Tub (32 oz)', price: 7.99, servesCount: 18 }]
     },
     {
@@ -445,7 +416,6 @@ async function main() {
       categoryId: catMap.get('rice')!,
       basePrice: 9.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546792/mylapore-express/dishes/breakfast-semolina-vegetable-rava-khichdi.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN']),
       spiceLevel: 'MEDIUM',
@@ -453,8 +423,6 @@ async function main() {
       ingredients: JSON.stringify(['Roasted Sooji', 'Carrots', 'Beans', 'Green Peas', 'Ginger', 'Ghee', 'Cashews']),
       nutritionServing: '1 cup (200 g)',
       reheatingInstructions: 'Microwave for 90 seconds with a sprinkle of water and a dab of ghee.',
-      rating: 4.8,
-      reviewCount: 52,
       variants: [{ name: 'Regular (16 oz)', price: 9.49, servesCount: 1 }]
     },
     {
@@ -464,7 +432,6 @@ async function main() {
       categoryId: catMap.get('rice')!,
       basePrice: 9.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546791/mylapore-express/dishes/breakfast-ghee-cumin-pepper-venn-pongal.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -472,8 +439,6 @@ async function main() {
       ingredients: JSON.stringify(['Raw Rice', 'Moong Dal', 'Black Peppercorns', 'Cumin Seeds', 'Ginger', 'Curry Leaves', 'Cashews', 'Pure Desi Ghee']),
       nutritionServing: '1 cup (220 g)',
       reheatingInstructions: 'Microwave 90 seconds. Add a teaspoon of warm ghee for peak flavor.',
-      rating: 4.9,
-      reviewCount: 68,
       variants: [{ name: 'Regular (16 oz)', price: 9.49, servesCount: 1 }]
     },
     {
@@ -483,7 +448,6 @@ async function main() {
       categoryId: catMap.get('batters')!,
       basePrice: 8.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546781/mylapore-express/dishes/batters-multigrain-protein-adai-batter.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -491,8 +455,6 @@ async function main() {
       ingredients: JSON.stringify(['Rice', 'Toor Dal', 'Chana Dal', 'Urad Dal', 'Red Chilies', 'Fennel', 'Asafoetida', 'Salt']),
       nutritionServing: '1 Adai (120 g batter)',
       reheatingInstructions: 'Pour thick ladle onto hot tawa, drizzle gingelly oil, and cook until crisp and golden brown.',
-      rating: 4.9,
-      reviewCount: 82,
       variants: [{ name: 'Tub (32 oz)', price: 8.49, servesCount: 10 }]
     },
     {
@@ -502,7 +464,6 @@ async function main() {
       categoryId: catMap.get('beverages')!,
       basePrice: 5.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546783/mylapore-express/dishes/beverages-tempered-neer-moru-spiced-buttermilk.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -510,8 +471,6 @@ async function main() {
       ingredients: JSON.stringify(['Fresh Cultured Yogurt', 'Water', 'Fresh Ginger', 'Green Chilies', 'Cilantro', 'Curry Leaves', 'Mustard Seeds', 'Hing', 'Rock Salt']),
       nutritionServing: '1 bottle (16 oz)',
       reheatingInstructions: 'Serve thoroughly chilled. Shake well before opening.',
-      rating: 4.9,
-      reviewCount: 45,
       variants: [{ name: 'Bottle (16 oz)', price: 5.99, servesCount: 1 }]
     },
     {
@@ -521,7 +480,6 @@ async function main() {
       categoryId: catMap.get('beverages')!,
       basePrice: 6.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546784/mylapore-express/dishes/beverages-alphonso-mango-yogurt-lassi.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -529,8 +487,6 @@ async function main() {
       ingredients: JSON.stringify(['Ratnagiri Alphonso Mango Pulp', 'Whole Milk Yogurt', 'Chilled Milk', 'Organic Raw Sugar', 'Green Cardamom']),
       nutritionServing: '1 bottle (16 oz)',
       reheatingInstructions: 'Serve thoroughly chilled. Shake well before sipping.',
-      rating: 5.0,
-      reviewCount: 89,
       variants: [{ name: 'Bottle (16 oz)', price: 6.49, servesCount: 1 }]
     },
     {
@@ -540,7 +496,6 @@ async function main() {
       categoryId: catMap.get('beverages')!,
       basePrice: 5.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549166/mylapore-express/dishes/beverages-authentic-mylapore-degree-filter-coffee.jpg',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -548,8 +503,6 @@ async function main() {
       ingredients: JSON.stringify(['Plantation A Arabica & Robusta Coffee Beans', 'Chicory (15%)', 'Fresh Organic Whole Milk', 'Cane Sugar']),
       nutritionServing: '1 flask (12 oz)',
       reheatingInstructions: 'Warm gently in saucepan or microwave 45 seconds. Pour back and forth with a dabarah-tumbler for signature froth.',
-      rating: 5.0,
-      reviewCount: 124,
       variants: [{ name: 'Decoction Flask (12 oz)', price: 5.99, servesCount: 2 }]
     },
     {
@@ -559,7 +512,6 @@ async function main() {
       categoryId: catMap.get('beverages')!,
       basePrice: 5.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546783/mylapore-express/dishes/beverages-chilled-cardamom-rose-milk.webp',
-      orderCountBadge: '100+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -567,8 +519,6 @@ async function main() {
       ingredients: JSON.stringify(['Chilled Whole Milk', 'Handcrafted Rose Petal Syrup', 'Soaked Sabja Seeds (Sweet Basil)', 'Cardamom Extract']),
       nutritionServing: '1 bottle (16 oz)',
       reheatingInstructions: 'Serve ice-cold. Shake gently to disperse sabja seeds.',
-      rating: 4.8,
-      reviewCount: 52,
       variants: [{ name: 'Bottle (16 oz)', price: 5.49, servesCount: 1 }]
     },
     // --- SAMBAR CATEGORY ---
@@ -579,7 +529,6 @@ async function main() {
       categoryId: catMap.get('sambar')!,
       basePrice: 8.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546785/mylapore-express/dishes/sambar-traditional-drumstick-murungakkai-sambar.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -587,8 +536,6 @@ async function main() {
       ingredients: JSON.stringify(['Toor Dal', 'Tender Drumsticks', 'Shallots', 'Tamarind', 'Coriander Seeds', 'Byadagi Red Chilies', 'Curry Leaves', 'Asafoetida', 'Mustard Seeds', 'Fenugreek']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Microwave 90 seconds or simmer in saucepan until gently bubbling.',
-      rating: 4.9,
-      reviewCount: 142,
       variants: [
         { name: 'Regular (16 oz)', price: 8.99, servesCount: 2 },
         { name: 'Family Tub (32 oz)', price: 15.99, servesCount: 4 }
@@ -601,7 +548,6 @@ async function main() {
       categoryId: catMap.get('sambar')!,
       basePrice: 9.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546785/mylapore-express/dishes/sambar-fresh-roasted-spice-arachuvitta-sambar.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -609,8 +555,6 @@ async function main() {
       ingredients: JSON.stringify(['Yellow Pigeon Peas (Toor Dal)', 'Fresh Grated Coconut', 'White Pumpkin (Ash Gourd)', 'Tamarind', 'Roasted Coriander', 'Cumin', 'Fenugreek', 'Curry Leaves']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Heat on stovetop until fragrant. Drizzle a spoon of cold-pressed gingelly oil.',
-      rating: 5.0,
-      reviewCount: 98,
       variants: [
         { name: 'Regular (16 oz)', price: 9.49, servesCount: 2 },
         { name: 'Family Tub (32 oz)', price: 16.99, servesCount: 4 }
@@ -623,7 +567,6 @@ async function main() {
       categoryId: catMap.get('sambar')!,
       basePrice: 9.29,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546786/mylapore-express/dishes/sambar-shallots-pearl-onion-sambar.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -631,8 +574,6 @@ async function main() {
       ingredients: JSON.stringify(['Madras Pearl Onions (Shallots)', 'Toor Dal', 'Tamarind Juice', 'Turmeric', 'Sambar Masala', 'Sesame Oil', 'Curry Leaves']),
       nutritionServing: '1 cup (240 g)',
       reheatingInstructions: 'Microwave 90 seconds. Stir well before serving with hot rice or soft idlies.',
-      rating: 4.9,
-      reviewCount: 76,
       variants: [
         { name: 'Regular (16 oz)', price: 9.29, servesCount: 2 },
         { name: 'Family Tub (32 oz)', price: 16.49, servesCount: 4 }
@@ -646,7 +587,6 @@ async function main() {
       categoryId: catMap.get('rasam')!,
       basePrice: 7.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546787/mylapore-express/dishes/rasam-tangy-temple-tomato-thakkali-rasam.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -654,8 +594,6 @@ async function main() {
       ingredients: JSON.stringify(['Farm Fresh Ripe Tomatoes', 'Tamarind Water', 'Crushed Black Pepper', 'Cumin Seeds', 'Garlic', 'Mustard Seeds', 'Coriander Leaves', 'Asafoetida']),
       nutritionServing: '1 cup (240 ml)',
       reheatingInstructions: 'Bring to a gentle boil for 60 seconds on stovetop or microwave 1 minute. Sip warm like a soup.',
-      rating: 5.0,
-      reviewCount: 164,
       variants: [
         { name: 'Regular (16 oz)', price: 7.49, servesCount: 2 },
         { name: 'Family Flask (32 oz)', price: 13.49, servesCount: 4 }
@@ -668,7 +606,6 @@ async function main() {
       categoryId: catMap.get('rasam')!,
       basePrice: 7.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546786/mylapore-express/dishes/rasam-mysore-aromatic-lentil-rasam.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -676,8 +613,6 @@ async function main() {
       ingredients: JSON.stringify(['Toor Dal Broth', 'Tamarind Extract', 'Mysore Rasam Powder', 'Tomatoes', 'Curry Leaves', 'Cumin', 'Desi Ghee Tempering']),
       nutritionServing: '1 cup (240 ml)',
       reheatingInstructions: 'Heat in small saucepan until frothy bubbles form on top.',
-      rating: 4.8,
-      reviewCount: 88,
       variants: [
         { name: 'Regular (16 oz)', price: 7.99, servesCount: 2 },
         { name: 'Family Flask (32 oz)', price: 13.99, servesCount: 4 }
@@ -690,7 +625,6 @@ async function main() {
       categoryId: catMap.get('rasam')!,
       basePrice: 7.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546788/mylapore-express/dishes/rasam-garlic-black-pepper-poondu-milagu-rasam.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'SPICY',
@@ -698,8 +632,6 @@ async function main() {
       ingredients: JSON.stringify(['Roasted Garlic Cloves', 'Black Peppercorns', 'Jeera (Cumin)', 'Tamarind', 'Curry Leaves', 'Mustard', 'Hing']),
       nutritionServing: '1 cup (240 ml)',
       reheatingInstructions: 'Heat thoroughly until steaming. Best enjoyed as a hot digestive soup.',
-      rating: 4.9,
-      reviewCount: 92,
       variants: [
         { name: 'Regular (16 oz)', price: 7.99, servesCount: 2 },
         { name: 'Family Flask (32 oz)', price: 13.99, servesCount: 4 }
@@ -713,7 +645,6 @@ async function main() {
       categoryId: catMap.get('chutneys')!,
       basePrice: 4.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546793/mylapore-express/dishes/chutneys-fresh-grated-coconut-thengai-chutney.webp',
-      orderCountBadge: '1,000+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -721,8 +652,6 @@ async function main() {
       ingredients: JSON.stringify(['Fresh Coconut', 'Roasted Chana Dal', 'Green Chilies', 'Ginger', 'Mustard Seeds', 'Urad Dal', 'Curry Leaves', 'Hing']),
       nutritionServing: '2 tbsp (40 g)',
       reheatingInstructions: 'Serve chilled or at room temperature. Do not heat.',
-      rating: 5.0,
-      reviewCount: 210,
       variants: [
         { name: 'Tub (8 oz)', price: 4.99, servesCount: 4 },
         { name: 'Tub (16 oz)', price: 8.99, servesCount: 8 }
@@ -735,7 +664,6 @@ async function main() {
       categoryId: catMap.get('chutneys')!,
       basePrice: 5.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546794/mylapore-express/dishes/chutneys-spicy-roasted-tomato-thakkali-chutney.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'SPICY',
@@ -743,8 +671,6 @@ async function main() {
       ingredients: JSON.stringify(['Ripe Tomatoes', 'Red Onions', 'Byadagi Chilies', 'Tamarind', 'Sesame Oil', 'Mustard Seeds', 'Curry Leaves']),
       nutritionServing: '2 tbsp (40 g)',
       reheatingInstructions: 'Serve at room temperature. Pairs exceptionally with hot idlies and crispy dosas.',
-      rating: 4.9,
-      reviewCount: 135,
       variants: [
         { name: 'Tub (8 oz)', price: 5.49, servesCount: 4 },
         { name: 'Tub (16 oz)', price: 9.49, servesCount: 8 }
@@ -757,7 +683,6 @@ async function main() {
       categoryId: catMap.get('chutneys')!,
       basePrice: 5.29,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546796/mylapore-express/dishes/chutneys-coriander-mint-kothamalli-pudina-chutney.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -765,8 +690,6 @@ async function main() {
       ingredients: JSON.stringify(['Fresh Mint Leaves', 'Coriander Leaves', 'Raw Mango', 'Green Chilies', 'Ginger', 'Roasted Cumin', 'Himalayan Rock Salt']),
       nutritionServing: '2 tbsp (40 g)',
       reheatingInstructions: 'Serve fresh and chilled.',
-      rating: 4.8,
-      reviewCount: 78,
       variants: [
         { name: 'Tub (8 oz)', price: 5.29, servesCount: 4 },
         { name: 'Tub (16 oz)', price: 9.29, servesCount: 8 }
@@ -779,7 +702,6 @@ async function main() {
       categoryId: catMap.get('chutneys')!,
       basePrice: 6.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549168/mylapore-express/dishes/podis-gunpowder-idli-milagai-podi.jpg',
-      orderCountBadge: '1,000+ ordered',
       isBlastChilled: false,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'SPICY',
@@ -787,8 +709,6 @@ async function main() {
       ingredients: JSON.stringify(['Urad Dal', 'Chana Dal', 'White Sesame Seeds', 'Guntur Red Chilies', 'Asafoetida (Hing)', 'Curry Leaves', 'Sea Salt']),
       nutritionServing: '1 tbsp (15 g)',
       reheatingInstructions: 'Mix with warm ghee or cold-pressed gingelly oil and dip hot idlies.',
-      rating: 5.0,
-      reviewCount: 312,
       variants: [
         { name: 'Pouch (250 g)', price: 6.99, servesCount: 15 },
         { name: 'Family Jar (500 g)', price: 12.99, servesCount: 30 }
@@ -802,7 +722,6 @@ async function main() {
       categoryId: catMap.get('desserts')!,
       basePrice: 6.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549180/mylapore-express/dishes/desserts-traditional-slow-simmered-paal-payasam.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -810,8 +729,6 @@ async function main() {
       ingredients: JSON.stringify(['Whole Organic Milk', 'Aromatic Rice', 'Pure Saffron', 'Raw Sugar', 'Cardamom', 'Cashews', 'Golden Raisins', 'Cow Ghee']),
       nutritionServing: '1 cup (200 g)',
       reheatingInstructions: 'Enjoy warm or chilled directly from refrigerator.',
-      rating: 5.0,
-      reviewCount: 180,
       variants: [
         { name: 'Tub (12 oz)', price: 6.99, servesCount: 2 },
         { name: 'Family Bowl (24 oz)', price: 12.99, servesCount: 4 }
@@ -824,7 +741,6 @@ async function main() {
       categoryId: catMap.get('desserts')!,
       basePrice: 7.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549178/mylapore-express/dishes/desserts-thiruvaiyaru-asoka-halwa.jpg',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN']),
       spiceLevel: 'MILD',
@@ -832,8 +748,6 @@ async function main() {
       ingredients: JSON.stringify(['Yellow Moong Dal', 'Wheat Flour', 'Pure Desi Cow Ghee', 'Raw Cane Sugar', 'Cardamom', 'Roasted Cashews']),
       nutritionServing: '1 portion (150 g)',
       reheatingInstructions: 'Warm in microwave for 25 seconds so the golden ghee glistens.',
-      rating: 4.9,
-      reviewCount: 84,
       variants: [
         { name: 'Box (250 g)', price: 7.49, servesCount: 2 },
         { name: 'Box (500 g)', price: 13.99, servesCount: 4 }
@@ -846,7 +760,6 @@ async function main() {
       categoryId: catMap.get('desserts')!,
       basePrice: 7.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549173/mylapore-express/dishes/desserts-pure-desi-ghee-mysore-pak.jpg',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: false,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -854,8 +767,6 @@ async function main() {
       ingredients: JSON.stringify(['Pure Desi Cow Ghee', 'Gram Flour (Besan)', 'Refined Sugar', 'Cardamom']),
       nutritionServing: '2 pieces (80 g)',
       reheatingInstructions: 'Store at room temperature. Consume within 14 days.',
-      rating: 5.0,
-      reviewCount: 145,
       variants: [
         { name: 'Box (250 g)', price: 7.99, servesCount: 4 },
         { name: 'Box (500 g)', price: 14.99, servesCount: 8 }
@@ -868,7 +779,6 @@ async function main() {
       categoryId: catMap.get('desserts')!,
       basePrice: 6.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549172/mylapore-express/dishes/desserts-aromatic-saffron-rava-kesari.jpg',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN']),
       spiceLevel: 'MILD',
@@ -876,8 +786,6 @@ async function main() {
       ingredients: JSON.stringify(['Roasted Sooji Rava', 'Desi Ghee', 'Sugar', 'Saffron', 'Cashews', 'Raisins', 'Cardamom']),
       nutritionServing: '1 cup (180 g)',
       reheatingInstructions: 'Warm in microwave for 30 seconds for warm, heavenly aroma.',
-      rating: 4.8,
-      reviewCount: 79,
       variants: [
         { name: 'Tub (12 oz)', price: 6.49, servesCount: 2 },
         { name: 'Family Tub (24 oz)', price: 11.99, servesCount: 4 }
@@ -891,7 +799,6 @@ async function main() {
       categoryId: catMap.get('specials')!,
       basePrice: 19.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549179/mylapore-express/dishes/specials-grand-festive-mylapore-weekend-thali.jpg',
-      orderCountBadge: '1,000+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -899,8 +806,6 @@ async function main() {
       ingredients: JSON.stringify(['Full traditional multi-course Tamil Brahmin wedding banquet assortment with pure ghee and temple spices']),
       nutritionServing: '1 Complete Platter (850 g)',
       reheatingInstructions: 'Follow the color-coded reheating lid guide included in the meal box.',
-      rating: 5.0,
-      reviewCount: 290,
       variants: [
         { name: 'Single Feast Platter', price: 19.99, servesCount: 1 },
         { name: 'Couples Feast (2 Platters)', price: 37.99, servesCount: 2 }
@@ -913,7 +818,6 @@ async function main() {
       categoryId: catMap.get('specials')!,
       basePrice: 10.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546798/mylapore-express/dishes/curries-kerala-coconut-vegetable-traditional-avial.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -921,8 +825,6 @@ async function main() {
       ingredients: JSON.stringify(['Raw Plantain', 'Elephant Foot Yam', 'Drumstick', 'Ash Gourd', 'Carrots', 'French Beans', 'Fresh Coconut', 'Curd', 'Cumin', 'Green Chilies', 'Curry Leaves', 'Cold Pressed Coconut Oil']),
       nutritionServing: '1 cup (220 g)',
       reheatingInstructions: 'Gently warm in microwave 60 seconds. Do not over-boil to keep yogurt silky.',
-      rating: 4.9,
-      reviewCount: 114,
       variants: [
         { name: 'Regular (16 oz)', price: 10.99, servesCount: 2 },
         { name: 'Family Tub (32 oz)', price: 19.99, servesCount: 4 }
@@ -936,7 +838,6 @@ async function main() {
       categoryId: catMap.get('pickles')!,
       basePrice: 7.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549170/mylapore-express/dishes/pickles-spicy-andhra-avakkai-mango-pickle.jpg',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: false,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'SPICY',
@@ -944,8 +845,6 @@ async function main() {
       ingredients: JSON.stringify(['Raw Green Ramkela Mangoes', 'Mustard Seed Powder', 'Fenugreek Powder', 'Red Chili Powder', 'Cold Pressed Gingelly Oil', 'Rock Salt', 'Turmeric']),
       nutritionServing: '1 tsp (10 g)',
       reheatingInstructions: 'Store in cool dry pantry. Use a dry spoon.',
-      rating: 5.0,
-      reviewCount: 187,
       variants: [
         { name: 'Jar (300 g)', price: 7.99, servesCount: 30 },
         { name: 'Family Jar (600 g)', price: 14.99, servesCount: 60 }
@@ -958,7 +857,6 @@ async function main() {
       categoryId: catMap.get('pickles')!,
       basePrice: 6.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546813/mylapore-express/dishes/pickles-sun-cured-salted-lemon-elumichai-oorugai.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: false,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -966,8 +864,6 @@ async function main() {
       ingredients: JSON.stringify(['Sun-cured Juicy Lemons', 'Mustard Powder', 'Methi (Fenugreek)', 'Asafoetida', 'Red Chilies', 'Sesame Oil', 'Salt']),
       nutritionServing: '1 tsp (10 g)',
       reheatingInstructions: 'Store at room temperature.',
-      rating: 4.8,
-      reviewCount: 94,
       variants: [
         { name: 'Jar (300 g)', price: 6.99, servesCount: 30 },
         { name: 'Family Jar (600 g)', price: 12.99, servesCount: 60 }
@@ -980,7 +876,6 @@ async function main() {
       categoryId: catMap.get('pickles')!,
       basePrice: 7.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546813/mylapore-express/dishes/pickles-sweet-tangy-ginger-tamarind-puli-inji.webp',
-      orderCountBadge: '250+ ordered',
       isBlastChilled: false,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MEDIUM',
@@ -988,8 +883,6 @@ async function main() {
       ingredients: JSON.stringify(['Fresh Mountain Ginger', 'Organic Palm Jaggery', 'Tamarind Pulp', 'Green Chilies', 'Mustard Seeds', 'Curry Leaves', 'Fenugreek', 'Sesame Oil']),
       nutritionServing: '1 tsp (10 g)',
       reheatingInstructions: 'Store at room temperature.',
-      rating: 4.9,
-      reviewCount: 112,
       variants: [
         { name: 'Jar (300 g)', price: 7.49, servesCount: 30 },
         { name: 'Family Jar (600 g)', price: 13.99, servesCount: 60 }
@@ -1003,7 +896,6 @@ async function main() {
       categoryId: catMap.get('rice')!,
       basePrice: 8.99,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794549177/mylapore-express/dishes/rice-citrus-tempered-elamichai-lemon-rice.jpg',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -1011,8 +903,6 @@ async function main() {
       ingredients: JSON.stringify(['Sona Masoori Rice', 'Fresh Lemon Juice', 'Roasted Peanuts', 'Chana Dal', 'Urad Dal', 'Green Chilies', 'Ginger', 'Curry Leaves', 'Turmeric', 'Sesame Oil']),
       nutritionServing: '1 portion (250 g)',
       reheatingInstructions: 'Microwave 90 seconds. Stir gently.',
-      rating: 4.9,
-      reviewCount: 154,
       variants: [
         { name: 'Regular (16 oz)', price: 8.99, servesCount: 1 },
         { name: 'Family Bowl (32 oz)', price: 15.99, servesCount: 3 }
@@ -1025,7 +915,6 @@ async function main() {
       categoryId: catMap.get('rice')!,
       basePrice: 8.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546790/mylapore-express/dishes/rice-tempered-curd-thayir-sadam.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -1033,8 +922,6 @@ async function main() {
       ingredients: JSON.stringify(['Mashed Soft Rice', 'Homemade Fresh Curd', 'Whole Milk', 'Pomegranate Seeds', 'Ginger', 'Green Chilies', 'Curry Leaves', 'Mustard Seeds', 'Asafoetida']),
       nutritionServing: '1 portion (250 g)',
       reheatingInstructions: 'Serve thoroughly chilled. Do not heat.',
-      rating: 5.0,
-      reviewCount: 220,
       variants: [
         { name: 'Regular (16 oz)', price: 8.49, servesCount: 1 },
         { name: 'Family Bowl (32 oz)', price: 14.99, servesCount: 3 }
@@ -1048,7 +935,6 @@ async function main() {
       categoryId: catMap.get('batters')!,
       basePrice: 8.49,
       image: 'https://res.cloudinary.com/dwlh5wdsw/image/upload/f_auto,q_auto/v1794546780/mylapore-express/dishes/batters-crispy-fermented-dosa-batter.webp',
-      orderCountBadge: '500+ ordered',
       isBlastChilled: true,
       dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN', 'GLUTEN_FREE']),
       spiceLevel: 'MILD',
@@ -1056,8 +942,6 @@ async function main() {
       ingredients: JSON.stringify(['Parboiled Idli Rice', 'Raw Ponni Rice', 'Whole White Urad Dal', 'Fenugreek Seeds', 'Salt', 'Purified RO Water']),
       nutritionServing: '1 Dosa (80 g batter)',
       reheatingInstructions: 'Pour thin spiral onto hot cast-iron tawa, drizzle ghee or sesame oil, and flip once crisp.',
-      rating: 5.0,
-      reviewCount: 198,
       variants: [
         { name: 'Tub (32 oz)', price: 8.49, servesCount: 12 },
         { name: 'Family Tub (64 oz)', price: 15.49, servesCount: 25 }

@@ -13,12 +13,15 @@
     "prisma:push:pg": "prisma db push --schema=./prisma/schema.postgresql.prisma",
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
+    "prisma:migrate:deploy:pg": "prisma migrate deploy --schema=./prisma/schema.postgresql.prisma",
+    "prisma:migrate:baseline:pg": "prisma migrate resolve --applied 0_init --schema=./prisma/schema.postgresql.prisma",
     "prisma:seed": "node dist/prisma/seed.js",
     "seed": "ts-node src/prisma/seed.ts",
-    "test": "jest",
+    "test": "jest && jest --config ./test/jest-e2e.json",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:unit": "jest"
   },
   "dependencies": {
     "@mylapore/shared-types": "workspace:*",
@@ -67,14 +70,23 @@
     "typescript": "^5.7.3"
   },
   "jest": {
-    "moduleFileExtensions": ["js", "json", "ts"],
+    "moduleFileExtensions": [
+      "js",
+      "json",
+      "ts"
+    ],
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
-    "collectCoverageFrom": ["**/*.(t|j)s"],
+    "collectCoverageFrom": [
+      "**/*.(t|j)s"
+    ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "setupFiles": [
+      "<rootDir>/../test/support/isolate-env.ts"
+    ]
   }
 }

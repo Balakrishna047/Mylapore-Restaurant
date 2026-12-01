@@ -45,6 +45,10 @@ export interface MenuItemDetailData {
   dietaryTags: string[];
   spiceLevel: string;
   allergens: string[];
+  allergensReviewed?: boolean;
+  rating?: number | null;
+  reviewCount?: number;
+  orderCountBadge?: string | null;
   ingredients: string[];
   nutritionServing: string;
   reheatingInstructions: string;
@@ -73,13 +77,9 @@ export interface ChatMessage {
   text: string;
   timestamp: Date;
   executionMode?: 'AGENTFORCE' | 'SIMPLE_MENU';
-  turnToken?: string;
   agentProof?: {
     source: string;
-    agentId: string;
-    org: string;
-    agentName: string;
-    activeVersion?: number;
+    agentId: string | null;
   } | null;
   displayBlocks?: ChatDisplayBlock[];
 }

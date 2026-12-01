@@ -3,8 +3,10 @@
 import React from 'react';
 import Link from 'next/link';
 import { Mail, Phone } from 'lucide-react';
+import { useRestaurantInfo } from '@/hooks/useRestaurantInfo';
 
 export default function Footer() {
+  const info = useRestaurantInfo();
   return (
     <footer className="bg-surface-muted border-t border-border pt-14 pb-8 text-muted-foreground transition-colors duration-200">
       <div className="max-w-7xl 3xl:max-w-ultrawide mx-auto px-4 sm:px-6 lg:px-8">
@@ -29,15 +31,23 @@ export default function Footer() {
             <div className="space-y-1.5 text-xs text-foreground">
               <div className="flex items-center gap-2">
                 <Mail className="w-3.5 h-3.5 text-accent" />
-                <a href="mailto:support@mylaporeexpress.com" className="hover:text-primary transition-colors">
-                  support@mylaporeexpress.com
-                </a>
+                {info.email ? (
+                  <a href={`mailto:${info.email}`} className="hover:text-primary transition-colors">
+                    {info.email}
+                  </a>
+                ) : (
+                  <span className="text-muted-foreground">Email available on the Support page</span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <Phone className="w-3.5 h-3.5 text-accent" />
-                <a href="tel:9252383736" className="hover:text-primary transition-colors">
-                  (925) 238-3736
-                </a>
+                {info.phone ? (
+                  <a href={`tel:${info.phone.replace(/[^\d+]/g, '')}`} className="hover:text-primary transition-colors">
+                    {info.phone}
+                  </a>
+                ) : (
+                  <span className="text-muted-foreground">Phone available on the Support page</span>
+                )}
               </div>
             </div>
           </div>

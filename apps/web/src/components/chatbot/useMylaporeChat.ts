@@ -122,8 +122,8 @@ export function useMylaporeChat() {
           sender: 'agent',
           text: turnResult.agentText,
           timestamp: new Date(),
-          executionMode: turnResult.executionMode || 'AGENTFORCE',
-          turnToken: turnResult.turnToken,
+          // Unknown mode is reported as rules, never as AI.
+          executionMode: turnResult.executionMode || 'SIMPLE_MENU',
           agentProof: turnResult.agentProof,
           displayBlocks: turnResult.displayBlocks
         };

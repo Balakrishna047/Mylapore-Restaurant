@@ -1,24 +1,20 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Headers, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiHeader } from '@nestjs/swagger';
 import { CartService } from './cart.service';
-import { OptionalJwtAuthGuard } from '../common/jwt-auth.guard';
+import { OptionalJwtAuthGuard, JwtAuthGuard } from '../common/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AddToCartSchema, UpdateCartItemSchema } from '@mylapore/validation';
-import * as crypto from 'crypto';
+import { isAcceptableGuestToken, newGuestToken } from './cart-token';
 
 @ApiTags('Cart')
 @Controller('cart')
 export class CartController {
   constructor(private readonly cartService: CartService) {}
 
-  private resolveSessionToken(sessionToken?: string, userId?: string): string {
-    if (sessionToken && sessionToken.trim() !== '' && sessionToken !== 'guest_default') {
-      return sessionToken;
-    }
-    if (userId) {
-      return `user_session_${userId}`;
-    }
-    return `guest_${crypto.randomUUID()}`;
+  /** Signed-in users are identified by their account; guests by an unguessable token they hold. */
+  private resolveSessionToken(sessionToken?: string, userId?: string): string | undefined {
+    if (userId) return undefined;
+    return isAcceptableGuestToken(sessionToken) ? sessionToken : newGuestToken();
   }
 
   @Get()
@@ -82,7 +78,7 @@ export class CartController {
   }
 
   @Post('merge')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Merge guest cart into logged-in user cart' })
   async mergeCart(
     @Body('guestSessionToken') guestSessionToken: string,

@@ -84,7 +84,7 @@ model MenuItem {
   nutritionServing      String            @default("1/2 cup (80 g)")
   reheatingInstructions String            @default("Refrigerate at <=40°F (4°C). Reheat thoroughly to 165°F before consuming.")
   isAvailable           Boolean           @default(true)
-  rating                Float             @default(5.0)
+  rating                Float?
   reviewCount           Int               @default(0)
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
@@ -282,6 +282,10 @@ model ChatSession {
   sessionToken  String             @unique
   outletId      String             @default("outlet-mylapore-001")
   status        String             @default("ACTIVE")
+  lockedUntil           DateTime?
+  agentSessionId        String?
+  agentSequence         Int                @default(0)
+  agentSessionStartedAt DateTime?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
   turns         ChatTurn[]
@@ -301,6 +305,7 @@ model ChatTurn {
   displayBlocks ChatDisplayBlock[]
 
   @@unique([sessionId, turnNumber])
+  @@index([turnToken])
 }
 
 model ChatDisplayBlock {
@@ -317,4 +322,13 @@ model ChatDisplayBlock {
   expiresAt      DateTime
 
   @@index([sessionId, turnId, requestId, catalogVersion])
+}
+
+// Operator-managed policy values (refund tiers, delivery radius, storage guidance, catering lead times...).
+// Single source for chat answers, UI and agent prompts. Missing key = "not configured" (never invented).
+model PolicySetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+  updatedBy String?
 }

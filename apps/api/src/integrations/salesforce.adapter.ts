@@ -6,6 +6,7 @@ export class SalesforceAdapter {
   private isEnabled: boolean;
   private cachedOAuthToken: string | null = null;
   private tokenExpiresAt = 0;
+  private inFlightOAuth: Promise<string | null> | null = null;
 
   constructor() {
     this.isEnabled = process.env.SALESFORCE_ENABLED === 'true';
@@ -16,38 +17,62 @@ export class SalesforceAdapter {
     }
   }
 
-  private async getOAuthToken(): Promise<string | null> {
+  private async getOAuthToken(forceRefresh = false): Promise<string | null> {
+    // Never talk to Salesforce unless it is explicitly enabled (SALESFORCE_ENABLED="true").
+    if (!this.isEnabled) return null;
     const instanceUrl = process.env.SALESFORCE_INSTANCE_URL;
     const clientId = process.env.SALESFORCE_CLIENT_ID;
     const clientSecret = process.env.SALESFORCE_CLIENT_SECRET;
     if (!instanceUrl || !clientId || !clientSecret) return null;
 
-    if (this.cachedOAuthToken && Date.now() < this.tokenExpiresAt) {
+    if (forceRefresh) {
+      this.cachedOAuthToken = null;
+      this.tokenExpiresAt = 0;
+    } else if (this.cachedOAuthToken && Date.now() < this.tokenExpiresAt - 60_000) {
       return this.cachedOAuthToken;
     }
 
-    try {
-      const tokenEndpoint = `${instanceUrl.replace(/\/+$/, '')}/services/oauth2/token`;
-      const params = new URLSearchParams();
-      params.append('grant_type', 'client_credentials');
-      params.append('client_id', clientId);
-      params.append('client_secret', clientSecret);
-
-      const res = await fetch(tokenEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString()
-      });
-
-      if (!res.ok) return null;
-      const data = await res.json();
-      this.cachedOAuthToken = data.access_token;
-      this.tokenExpiresAt = Date.now() + 110 * 60 * 1000;
-      return this.cachedOAuthToken;
-    } catch (err: any) {
-      this.logger.warn(`Failed to obtain OAuth token: ${err.message}`);
-      return null;
+    if (this.inFlightOAuth && !forceRefresh) {
+      return this.inFlightOAuth;
     }
+
+    const fetchPromise = (async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      if (timeout.unref) timeout.unref();
+      try {
+        const tokenEndpoint = `${instanceUrl.replace(/\/+$/, '')}/services/oauth2/token`;
+        const params = new URLSearchParams();
+        params.append('grant_type', 'client_credentials');
+        params.append('client_id', clientId);
+        params.append('client_secret', clientSecret);
+
+        const res = await fetch(tokenEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+          signal: controller.signal
+        });
+
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (!data?.access_token) return null;
+        this.cachedOAuthToken = data.access_token;
+        this.tokenExpiresAt = Date.now() + (data.expires_in ? Number(data.expires_in) * 1000 : 110 * 60 * 1000);
+        return this.cachedOAuthToken;
+      } catch (err: any) {
+        this.logger.warn(`Failed to obtain OAuth token: ${err.message}`);
+        return null;
+      } finally {
+        clearTimeout(timeout);
+        if (this.inFlightOAuth === fetchPromise) {
+          this.inFlightOAuth = null;
+        }
+      }
+    })();
+
+    this.inFlightOAuth = fetchPromise;
+    return fetchPromise;
   }
 
   async syncCustomerContact(customer: {
@@ -107,28 +132,47 @@ export class SalesforceAdapter {
     customerName: string;
     priority?: string;
     orderNumber?: string;
-  }): Promise<{ salesforceCaseId: string }> {
-    const token = await this.getOAuthToken();
+  }): Promise<{ salesforceCaseId: string | null }> {
     const instanceUrl = process.env.SALESFORCE_INSTANCE_URL;
+    let token = await this.getOAuthToken();
 
     if (token && instanceUrl) {
+      const postCase = async (bearer: string) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15_000);
+        if (timeout.unref) timeout.unref();
+        try {
+          const caseEndpoint = `${instanceUrl.replace(/\/+$/, '')}/services/data/v62.0/sobjects/Case`;
+          return await fetch(caseEndpoint, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${bearer}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              Subject: caseData.subject,
+              Description: caseData.description,
+              SuppliedName: caseData.customerName,
+              SuppliedEmail: caseData.customerEmail,
+              Origin: 'Web Chat',
+              Priority: caseData.priority || 'Normal'
+            }),
+            signal: controller.signal
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
+      };
+
       try {
-        const caseEndpoint = `${instanceUrl.replace(/\/+$/, '')}/services/data/v62.0/sobjects/Case`;
-        const res = await fetch(caseEndpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            Subject: caseData.subject,
-            Description: caseData.description,
-            SuppliedName: caseData.customerName,
-            SuppliedEmail: caseData.customerEmail,
-            Origin: 'Web Chat',
-            Priority: caseData.priority || 'Normal'
-          })
-        });
+        let res = await postCase(token);
+        if (res.status === 401) {
+          this.logger.warn('Salesforce Case API returned 401; invalidating OAuth token and retrying once');
+          token = await this.getOAuthToken(true);
+          if (token) {
+            res = await postCase(token);
+          }
+        }
 
         if (res.ok) {
           const result = await res.json();
@@ -143,9 +187,9 @@ export class SalesforceAdapter {
       }
     }
 
-    const fallbackId = `500_SF_${Date.now().toString(36).toUpperCase()}`;
-    this.logger.log(`[Salesforce Fallback Case Created]: Case #${fallbackId} | Subject: "${caseData.subject}"`);
-    return { salesforceCaseId: fallbackId };
+    // Not created in Salesforce: report that honestly instead of inventing a case id.
+    this.logger.warn(`Salesforce Case was not created for "${caseData.subject}" (not configured or request failed)`);
+    return { salesforceCaseId: null };
   }
 
   async syncAgentInteraction(data: {

@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { isAcceptableGuestToken } from './cart-token';
 
 @Injectable()
 export class CartService {
@@ -129,7 +130,18 @@ export class CartService {
     return this.getOrCreateCart(params.userId, params.sessionToken);
   }
 
+  /** The item must sit in the caller's own cart; otherwise it is reported as not found. */
+  private async assertOwnsItem(itemId: string, userId?: string, sessionToken?: string) {
+    const item = await this.prisma.cartItem.findUnique({ where: { id: itemId }, include: { cart: true } });
+    const cart = item?.cart;
+    const owns =
+      !!cart &&
+      ((!!userId && cart.userId === userId) || (!userId && !!sessionToken && cart.sessionToken === sessionToken));
+    if (!owns) throw new NotFoundException('Cart item not found');
+  }
+
   async updateItemQuantity(itemId: string, quantity: number, userId?: string, sessionToken?: string) {
+    await this.assertOwnsItem(itemId, userId, sessionToken);
     if (quantity <= 0) {
       await this.prisma.cartItem.deleteMany({
         where: { id: itemId }
@@ -144,6 +156,7 @@ export class CartService {
   }
 
   async removeItem(itemId: string, userId?: string, sessionToken?: string) {
+    await this.assertOwnsItem(itemId, userId, sessionToken);
     await this.prisma.cartItem.deleteMany({
       where: { id: itemId }
     });
@@ -151,6 +164,9 @@ export class CartService {
   }
 
   async mergeGuestCart(guestSessionToken: string, userId: string) {
+    if (!isAcceptableGuestToken(guestSessionToken)) {
+      return this.getOrCreateCart(userId);
+    }
     const guestCart = await this.prisma.cart.findUnique({
       where: { sessionToken: guestSessionToken },
       include: { items: true }

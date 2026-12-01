@@ -1,9 +1,16 @@
-import { Controller, Post, Body, Headers, UseGuards } from '@nestjs/common';
+import { Controller, Post, Body, Headers, UseGuards, BadRequestException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiHeader } from '@nestjs/swagger';
+import { isAcceptableGuestToken } from '../cart/cart-token';
 import { OrdersService } from './orders.service';
 import { OptionalJwtAuthGuard } from '../common/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { CheckoutQuoteSchema, CreateOrderRequestSchema } from '@mylapore/validation';
+
+/** Guests must present their (unguessable) cart token; there is no shared default cart. */
+function requireGuestToken(token?: string): string {
+  if (!isAcceptableGuestToken(token)) throw new BadRequestException('A valid cart session is required');
+  return token;
+}
 
 @ApiTags('Checkout')
 @Controller('checkout')
@@ -22,7 +29,7 @@ export class CheckoutController {
     const validated = CheckoutQuoteSchema.parse(body);
     return this.ordersService.quoteCheckout({
       userId,
-      sessionToken: sessionToken || 'guest_default',
+      sessionToken: userId ? undefined : requireGuestToken(sessionToken),
       orderType: validated.orderType,
       couponCode: validated.couponCode,
       tip: validated.tip
@@ -41,7 +48,7 @@ export class CheckoutController {
     const validated = CreateOrderRequestSchema.parse(body);
     return this.ordersService.createOrder({
       userId,
-      sessionToken: sessionToken || 'guest_default',
+      sessionToken: userId ? undefined : requireGuestToken(sessionToken),
       orderType: validated.orderType,
       deliveryAddressText: validated.deliveryAddressText,
       deliverySlot: validated.deliverySlot,

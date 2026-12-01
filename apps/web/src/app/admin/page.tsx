@@ -154,7 +154,11 @@ export default function AdminKdsPage() {
     }
   };
 
+  // Demo one-click logins exist only in builds that explicitly opt in (never in production).
+  const showDemoLogins = process.env.NEXT_PUBLIC_SHOW_DEMO_LOGINS === 'true';
+
   const handleQuickDemoLogin = async (role: 'SUPER_ADMIN' | 'KITCHEN_MANAGER') => {
+    if (!showDemoLogins) return;
     try {
       setAuthLoading(true);
       const email = role === 'SUPER_ADMIN' ? 'admin@mylaporeexpress.com' : 'kitchen@mylaporeexpress.com';
@@ -399,7 +403,8 @@ export default function AdminKdsPage() {
             </div>
 
             <div className="space-y-4 pt-2">
-              {/* Quick Demo One-Click Sign In for Reviewers & Managers */}
+              {/* Quick Demo One-Click Sign In — demo builds only */}
+              {showDemoLogins && (
               <div className="bg-[#FAF7F2] p-5 rounded-2xl border border-amber-200 space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-600" />
@@ -429,6 +434,7 @@ export default function AdminKdsPage() {
                   </Button>
                 </div>
               </div>
+              )}
 
               {/* Standard Staff Credentials Form */}
               <form onSubmit={handleStaffLogin} className="space-y-3 pt-2">

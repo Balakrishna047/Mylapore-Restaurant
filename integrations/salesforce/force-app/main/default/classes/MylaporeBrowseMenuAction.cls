@@ -1,14 +1,20 @@
 /**
- * @description Invocable Apex Action for Agentforce "BrowseMenu" action.
- * Makes callout to Mylapore Express API via Named Credential "callout:Mylapore_Express_API/api/v1/menu".
+ * @description Invocable Apex Action for the Agentforce "Browse Menu" action.
+ * Calls the Mylapore Express Agent Gateway (POST /api/v1/agent/menu/search) through the Named Credential
+ * "Mylapore_Express_API". The External Credential adds the gateway API key; nothing secret lives here.
+ *
+ * The backend decides: dish names, prices, tags and counts all come from the API response. This class
+ * never invents a count or a descriptive claim about the food.
  */
 public with sharing class MylaporeBrowseMenuAction {
 
+    private static final Integer MAX_RESULTS = 8;
+
     public class MenuRequest {
-        @InvocableVariable(label='Category' description='Dish category: Curries, Tiffin, Rice, Sweets, etc.' required=false)
+        @InvocableVariable(label='Category' description='Dish category name, e.g. Curries, Tiffin, Rice, Sweets' required=false)
         public String category;
 
-        @InvocableVariable(label='Dietary Preference' description='VEGAN, JAIN, GLUTEN_FREE' required=false)
+        @InvocableVariable(label='Dietary Preference' description='VEGAN, JAIN or GLUTEN_FREE' required=false)
         public String dietaryPreference;
 
         @InvocableVariable(label='Search Query' description='Keyword search for dishes' required=false)
@@ -16,62 +22,63 @@ public with sharing class MylaporeBrowseMenuAction {
     }
 
     public class MenuResponse {
-        @InvocableVariable(label='Menu JSON Result' description='Serialized JSON list of available dishes')
+        @InvocableVariable(label='Menu JSON Result' description='JSON array of matching dishes exactly as returned by the API')
         public String menuJson;
 
-        @InvocableVariable(label='Dish Count' description='Total matching dishes found')
+        @InvocableVariable(label='Dish Count' description='Number of dishes returned by the API')
         public Integer dishCount;
 
-        @InvocableVariable(label='Summary' description='Conversational summary of recommendations')
+        @InvocableVariable(label='Summary' description='Plain statement of what was found; never describe dishes beyond menuJson')
         public String summary;
     }
 
-    @InvocableMethod(label='Browse Mylapore Menu' description='Looks up authentic South Indian dishes, ingredients, blast-chilled freshness, and prices from Mylapore Express catalog.')
+    @InvocableMethod(label='Browse Mylapore Menu' description='Looks up dishes and prices from the Mylapore Express catalog. Only report what is in the returned data.')
     public static List<MenuResponse> browseMenu(List<MenuRequest> requests) {
         List<MenuResponse> responses = new List<MenuResponse>();
 
         for (MenuRequest req : requests) {
             MenuResponse res = new MenuResponse();
+            res.menuJson = '[]';
+            res.dishCount = 0;
             try {
-                HttpRequest httpReq = new HttpRequest();
-                String endpoint = 'callout:Mylapore_Express_API/api/v1/menu/items';
-                List<String> queryParams = new List<String>();
+                // The gateway searches by free text; a category name is folded into the query.
+                List<String> terms = new List<String>();
+                if (String.isNotBlank(req.category)) terms.add(req.category.trim());
+                if (String.isNotBlank(req.searchQuery)) terms.add(req.searchQuery.trim());
 
-                if (String.isNotBlank(req.category)) {
-                    queryParams.add('category=' + EncodingUtil.urlEncode(req.category, 'UTF-8'));
-                }
+                Map<String, Object> body = new Map<String, Object>();
+                body.put('query', String.join(terms, ' '));
+                body.put('limit', MAX_RESULTS);
                 if (String.isNotBlank(req.dietaryPreference)) {
-                    queryParams.add('dietary=' + EncodingUtil.urlEncode(req.dietaryPreference, 'UTF-8'));
-                }
-                if (String.isNotBlank(req.searchQuery)) {
-                    queryParams.add('q=' + EncodingUtil.urlEncode(req.searchQuery, 'UTF-8'));
+                    body.put('dietaryTags', new List<String>{ req.dietaryPreference.trim().toUpperCase().replace('-', '_') });
                 }
 
-                if (!queryParams.isEmpty()) {
-                    endpoint += '?' + String.join(queryParams, '&');
-                }
-
-                httpReq.setEndpoint(endpoint);
-                httpReq.setMethod('GET');
+                HttpRequest httpReq = new HttpRequest();
+                httpReq.setEndpoint('callout:Mylapore_Express_API/api/v1/agent/menu/search');
+                httpReq.setMethod('POST');
+                httpReq.setHeader('Content-Type', 'application/json');
                 httpReq.setHeader('Accept', 'application/json');
+                httpReq.setBody(JSON.serialize(body));
                 httpReq.setTimeout(10000);
 
-                Http http = new Http();
-                HttpResponse httpRes = http.send(httpReq);
+                HttpResponse httpRes = new Http().send(httpReq);
 
-                if (httpRes.getStatusCode() == 200) {
-                    res.menuJson = httpRes.getBody();
-                    res.dishCount = 5;
-                    res.summary = 'Found authentic South Indian dishes matching your criteria: blast-chilled at 38°F, preservative-free, and ready for fresh reheating.';
+                if (httpRes.getStatusCode() == 200 || httpRes.getStatusCode() == 201) {
+                    Map<String, Object> parsed = (Map<String, Object>) JSON.deserializeUntyped(httpRes.getBody());
+                    List<Object> items = parsed.get('items') instanceof List<Object>
+                        ? (List<Object>) parsed.get('items')
+                        : new List<Object>();
+                    res.menuJson = JSON.serialize(items);
+                    res.dishCount = items.size();
+                    res.summary = items.isEmpty()
+                        ? 'No dishes matched that search.'
+                        : 'Found ' + items.size() + ' matching dish(es). Use only the names, prices and details in the returned data.';
                 } else {
-                    res.menuJson = '[]';
-                    res.dishCount = 0;
-                    res.summary = 'Currently unable to fetch live menu items from kitchen hub. Status code: ' + httpRes.getStatusCode();
+                    res.summary = 'The menu service could not be reached right now (status ' + httpRes.getStatusCode() + '). Do not guess menu details.';
                 }
             } catch (Exception ex) {
-                res.menuJson = '[]';
-                res.dishCount = 0;
-                res.summary = 'Error contacting Mylapore Express catalog: ' + ex.getMessage();
+                res.summary = 'The menu service could not be reached right now. Do not guess menu details.';
+                System.debug(LoggingLevel.ERROR, 'MylaporeBrowseMenuAction failed: ' + ex.getMessage());
             }
             responses.add(res);
         }

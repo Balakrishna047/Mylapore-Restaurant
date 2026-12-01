@@ -1,9 +1,11 @@
 import { Injectable, Logger, BadRequestException, NotFoundException, ConflictException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { CartService } from '../cart/cart.service';
 import { CouponsService } from '../coupons/coupons.service';
-import { PaymentsService } from '../payments/payments.service';
+import { PaymentsService, RefundOutcome } from '../payments/payments.service';
 import { OutboxService } from '../integrations/outbox.service';
+import { PolicyService } from '../policy/policy.service';
 
 const ALLOWED_STATUS_TRANSITIONS: Record<string, string[]> = {
   PENDING_PAYMENT: ['PAID', 'CANCELLED'],
@@ -20,9 +22,48 @@ const ALLOWED_STATUS_TRANSITIONS: Record<string, string[]> = {
   COMPLETED: []
 };
 
+/** Roles allowed to see and act on any order. */
+export const STAFF_ROLES = ['SUPER_ADMIN', 'RESTAURANT_ADMIN', 'KITCHEN_MANAGER', 'DELIVERY_MANAGER', 'CUSTOMER_SUPPORT'];
+
+/** Who is asking for an order, and what proof of ownership they presented. */
+export interface OrderRequester {
+  user?: { id: string; role?: string } | null;
+  accessToken?: string;  // issued at checkout to the browser that placed the order
+  email?: string;        // guest lookup: must match the email used at checkout
+}
+
 @Injectable()
 export class OrdersService implements OnModuleInit, OnModuleDestroy {
   private logger = new Logger(OrdersService.name);
+  static readonly ORDER_NUMBER_ATTEMPTS = 8;
+
+  /** Prisma P2002 on the orderNumber column (another checkout took the number first). */
+  static isOrderNumberConflict(err: any): boolean {
+    if (err?.code !== 'P2002') return false;
+    const target = err?.meta?.target;
+    const text = Array.isArray(target) ? target.join(',') : String(target ?? err?.message ?? '');
+    return /orderNumber|order_number/i.test(text);
+  }
+
+  /**
+   * Next MYL-<year>-<n>: one more than the highest number issued this year. Not a row count, which
+   * collides forever once any order row is deleted. `bump` skips ahead after a unique conflict.
+   */
+  async nextOrderNumber(bump = 0): Promise<string> {
+    const prefix = `MYL-${new Date().getFullYear()}-`;
+    const recent: { orderNumber: string }[] = await this.prisma.order.findMany({
+      where: { orderNumber: { startsWith: prefix } },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      select: { orderNumber: true }
+    });
+    let highest = 1000;
+    for (const o of recent) {
+      const n = Number.parseInt(o.orderNumber.slice(prefix.length), 10);
+      if (Number.isFinite(n) && n > highest) highest = n;
+    }
+    return `${prefix}${highest + 1 + bump}`;
+  }
   private timeoutTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -30,7 +71,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     private cartService: CartService,
     private couponsService: CouponsService,
     private paymentsService: PaymentsService,
-    private outboxService: OutboxService
+    private outboxService: OutboxService,
+    private policyService: PolicyService
   ) {}
 
   onModuleInit() {
@@ -46,6 +88,95 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     if (this.timeoutTimer) {
       clearInterval(this.timeoutTimer);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Order access control
+  // Staff see everything; a signed-in customer sees their own orders; a guest proves
+  // ownership with the access token issued at checkout or the email used to order.
+  // Anyone else gets "not found", so order numbers cannot be probed.
+  // ---------------------------------------------------------------------------
+
+  private orderAccessSecret(): string {
+    const secret = process.env.ORDER_ACCESS_SECRET || process.env.JWT_SECRET;
+    if (secret) return secret;
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('ORDER_ACCESS_SECRET or JWT_SECRET must be set in production');
+    }
+    return 'mylapore_dev_order_access_insecure_local_only';
+  }
+
+  /** Guest access tokens expire (default 30 days, ORDER_ACCESS_TTL_DAYS). Format: <expiryEpochSeconds>.<hmac>. */
+  private accessTokenTtlSeconds(): number {
+    const days = Number(process.env.ORDER_ACCESS_TTL_DAYS);
+    return (Number.isFinite(days) && days > 0 ? days : 30) * 24 * 60 * 60;
+  }
+
+  private signAccessToken(orderId: string, exp: number): string {
+    return crypto.createHmac('sha256', this.orderAccessSecret()).update(`order:${orderId}:${exp}`).digest('base64url');
+  }
+
+  issueOrderAccessToken(orderId: string): string {
+    const exp = Math.floor(Date.now() / 1000) + this.accessTokenTtlSeconds();
+    return `${exp}.${this.signAccessToken(orderId, exp)}`;
+  }
+
+  private isValidAccessToken(orderId: string, token?: string): boolean {
+    if (!token) return false;
+    const dot = token.indexOf('.');
+    if (dot < 1) return false;
+    const exp = Number(token.slice(0, dot));
+    if (!Number.isInteger(exp) || exp * 1000 < Date.now()) return false;
+    const expected = Buffer.from(this.signAccessToken(orderId, exp));
+    const given = Buffer.from(token.slice(dot + 1));
+    return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+  }
+
+  canAccessOrder(order: { id: string; userId?: string | null; guestEmail?: string | null }, who: OrderRequester): boolean {
+    if (who.user?.role && STAFF_ROLES.includes(who.user.role)) return true;
+    if (who.user?.id && order.userId && order.userId === who.user.id) return true;
+    if (this.isValidAccessToken(order.id, who.accessToken)) return true;
+    if (
+      !order.userId &&
+      who.email &&
+      order.guestEmail &&
+      order.guestEmail.trim().toLowerCase() === who.email.trim().toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /** Loads an order only if the requester may see it; otherwise 404 (no existence oracle). */
+  private async findAccessibleOrder(idOrNumber: string, who: OrderRequester) {
+    const order = await this.prisma.order.findFirst({
+      where: { OR: [{ id: idOrNumber }, { orderNumber: idOrNumber }] }
+    });
+    if (!order || !this.canAccessOrder(order, who)) {
+      throw new NotFoundException(`Order ${idOrNumber} not found`);
+    }
+    return order;
+  }
+
+  async getOrderForRequester(idOrNumber: string, who: OrderRequester) {
+    const owned = await this.findAccessibleOrder(idOrNumber, who);
+    return this.getOrderByIdOrNumber(owned.id);
+  }
+
+  async listOrdersForRequester(who: OrderRequester, status?: string) {
+    if (!who.user?.id) return [];
+    const isStaff = !!who.user.role && STAFF_ROLES.includes(who.user.role);
+    return this.listOrders({ userId: isStaff ? undefined : who.user.id, status });
+  }
+
+  async rescheduleOrderForRequester(orderId: string, who: OrderRequester, newSlot: string, reason?: string) {
+    const order = await this.findAccessibleOrder(orderId, who);
+    return this.rescheduleOrder(order.id, newSlot, reason);
+  }
+
+  async cancelOrderForRequester(orderId: string, who: OrderRequester, reason: string) {
+    const order = await this.findAccessibleOrder(orderId, who);
+    return this.cancelOrder(order.id, reason);
   }
 
   async quoteCheckout(params: {
@@ -116,6 +247,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     guestEmail?: string;
     guestPhone?: string;
   }) {
+    this.paymentsService.assertAvailable();
+
     const quote = await this.quoteCheckout({
       userId: params.userId,
       sessionToken: params.sessionToken,
@@ -125,14 +258,21 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (!quote.minimumMet) {
-      throw new BadRequestException(`Order subtotal must be at least $15.00`);
+      {
+      const r = await this.prisma.restaurant.findFirst();
+      throw new BadRequestException(`Order subtotal must be at least $${(r?.minimumOrder ?? 15).toFixed(2)}`);
+    }
     }
 
     const cart = await this.cartService.getOrCreateCart(params.userId, params.sessionToken);
 
-    let customerName = params.guestName || 'Valued Customer';
-    let customerEmail = params.guestEmail || 'guest@mylaporeexpress.com';
-    let customerPhone = params.guestPhone || '(925) 238-3736';
+    // No invented contact details: a guest must give a real email (it is their proof of ownership later).
+    let customerName = params.guestName || 'Guest';
+    let customerEmail = params.guestEmail || '';
+    let customerPhone: string | null = params.guestPhone || null;
+    if (!params.userId && !customerEmail.trim()) {
+      throw new BadRequestException('An email address is required to place an order as a guest.');
+    }
 
     if (params.userId) {
       const user = await this.prisma.user.findUnique({ where: { id: params.userId } });
@@ -143,54 +283,63 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const count = await this.prisma.order.count();
-    const orderNumber = `MYL-${new Date().getFullYear()}-${1000 + count + 1}`;
-
-    const order = await this.prisma.order.create({
-      data: {
-        orderNumber,
-        userId: params.userId || null,
-        guestName: customerName,
-        guestEmail: customerEmail,
-        guestPhone: customerPhone,
-        status: 'PENDING_PAYMENT',
-        orderType: params.orderType,
-        deliveryAddressText: params.deliveryAddressText || 'Pickup at Mylapore Express Kitchen',
-        deliverySlot: params.deliverySlot,
-        subtotal: quote.subtotal,
-        discount: quote.discount,
-        tax: quote.tax,
-        deliveryFee: quote.deliveryFee,
-        tip: quote.tip,
-        total: quote.total,
-        paymentStatus: 'REQUIRES_PAYMENT_METHOD',
-        notes: params.specialInstructions || null,
-        items: {
-          create: cart.items.map((item) => ({
-            menuItemId: item.menuItemId,
-            name: item.name,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            totalPrice: item.totalPrice,
-            optionsSummary: [
-              item.variantName,
-              item.spiceLevel ? `Spice: ${item.spiceLevel}` : null,
-              item.specialInstructions
-            ].filter(Boolean).join(' · ')
-          }))
-        },
-        history: {
-          create: {
+    // orderNumber is unique in the DB. Two checkouts can pick the same next number at once, so a unique
+    // conflict on orderNumber is retried with the following number instead of surfacing as a 500.
+    let order: any;
+    for (let attempt = 0; ; attempt++) {
+      const orderNumber = await this.nextOrderNumber(attempt);
+      try {
+        order = await this.prisma.order.create({
+          data: {
+            orderNumber,
+            userId: params.userId || null,
+            guestName: customerName,
+            guestEmail: customerEmail,
+            guestPhone: customerPhone,
             status: 'PENDING_PAYMENT',
-            note: 'Order placed, awaiting customer payment'
+            orderType: params.orderType,
+            deliveryAddressText: params.deliveryAddressText || 'Pickup at Mylapore Express Kitchen',
+            deliverySlot: params.deliverySlot,
+            subtotal: quote.subtotal,
+            discount: quote.discount,
+            tax: quote.tax,
+            deliveryFee: quote.deliveryFee,
+            tip: quote.tip,
+            total: quote.total,
+            paymentStatus: 'REQUIRES_PAYMENT_METHOD',
+            notes: params.specialInstructions || null,
+            items: {
+              create: cart.items.map((item) => ({
+                menuItemId: item.menuItemId,
+                name: item.name,
+                quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                totalPrice: item.totalPrice,
+                optionsSummary: [
+                  item.variantName,
+                  item.spiceLevel ? `Spice: ${item.spiceLevel}` : null,
+                  item.specialInstructions
+                ].filter(Boolean).join(' · ')
+              }))
+            },
+            history: {
+              create: {
+                status: 'PENDING_PAYMENT',
+                note: 'Order placed, awaiting customer payment'
+              }
+            }
+          },
+          include: {
+            items: true,
+            history: true
           }
-        }
-      },
-      include: {
-        items: true,
-        history: true
+        });
+        break;
+      } catch (err: any) {
+        if (!OrdersService.isOrderNumberConflict(err) || attempt >= OrdersService.ORDER_NUMBER_ATTEMPTS - 1) throw err;
+        this.logger.warn(`Order number ${orderNumber} was taken by a concurrent checkout; retrying`);
       }
-    });
+    }
 
     // Create payment intent
     const paymentIntent = await this.paymentsService.createIntentForOrder(order.id);
@@ -212,7 +361,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
     return {
       order: this.formatOrder(order),
-      paymentIntent
+      paymentIntent,
+      // Lets the browser that placed the order (including guests) view and manage it.
+      accessToken: this.issueOrderAccessToken(order.id),
+      paymentMode: this.paymentsService.isSimulatedMode() ? 'SIMULATED' : 'STRIPE'
     };
   }
 
@@ -342,7 +494,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     return this.formatOrder(updated);
   }
 
-  async cancelOrder(orderId: string, reason: string) {
+  async cancelOrder(
+    orderId: string,
+    reason: string,
+    opts: { forceFullRefund?: boolean; createdBy?: string } = {}
+  ) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: { payments: true }
@@ -353,34 +509,34 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(`Order cannot be cancelled in status: ${order.status}`);
     }
 
-    // Determine refund entitlement percentage
-    let refundPercentage = 1.0; // 100%
-    if (order.status === 'ACCEPTED') {
-      refundPercentage = 0.5; // 50%
-    } else if (['PREPARING', 'READY', 'OUT_FOR_DELIVERY'].includes(order.status)) {
-      refundPercentage = 0.0; // 0%
+    // Refund tiers come from the shared policy configuration (the same values chat and the agent quote).
+    const percent = await this.policyService.refundPercentFor(order.status);
+    if (percent === null) {
       throw new BadRequestException(
         `Order is in "${order.status}". Ingredients have been blast-chilled and dispatched; cancellation is no longer possible.`
       );
     }
-
+    const refundPercentage = opts.forceFullRefund ? 1 : percent / 100;
     const refundAmount = Number((order.total * refundPercentage).toFixed(2));
 
-    await this.prisma.order.update({
-      where: { id: orderId },
+    // Atomic claim: only one caller (or server instance) can move the order out of its current status.
+    const claim = await this.prisma.order.updateMany({
+      where: { id: orderId, status: order.status },
       data: { status: 'CANCELLED' }
     });
+    if (claim.count === 0) {
+      throw new ConflictException('The order changed while cancelling. Please refresh and try again.');
+    }
 
     await this.prisma.orderStatusHistory.create({
       data: {
         orderId,
         status: 'CANCELLED',
-        note: `Order cancelled. Reason: ${reason}. Refund entitlement: ${(refundPercentage * 100)}% ($${refundAmount.toFixed(2)})`,
-        createdBy: 'CUSTOMER_PORTAL'
+        note: `Order cancelled. Reason: ${reason}. Refund entitlement: ${Number((refundPercentage * 100).toFixed(2))}% ($${refundAmount.toFixed(2)}); not refunded until the payment provider accepts it.`,
+        createdBy: opts.createdBy || 'CUSTOMER_PORTAL'
       }
     });
 
-    // Emit outbox event
     await this.outboxService.emitEvent('ORDER_STATUS_CHANGED', 'ORDER', orderId, {
       id: orderId,
       orderNumber: order.orderNumber,
@@ -390,11 +546,15 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       deliverySlot: order.deliverySlot
     });
 
-    if (refundAmount > 0 && order.paymentStatus === 'SUCCEEDED') {
-      await this.paymentsService.executeRefund(order.id, refundAmount, reason);
+    // Money only moves through PaymentsService, which calls Stripe and records the Refund row.
+    let refundOutcome: RefundOutcome | null = null;
+    if (order.paymentStatus === 'SUCCEEDED' && refundAmount > 0) {
+      refundOutcome = await this.paymentsService.executeRefund(order.id, refundAmount, reason);
+    } else if (order.paymentStatus !== 'SUCCEEDED') {
+      await this.paymentsService.cancelUnpaidIntent(order);
     }
 
-    return this.getOrderByIdOrNumber(order.id);
+    return { ...(await this.getOrderByIdOrNumber(order.id)), refundOutcome };
   }
 
   /**
@@ -402,6 +562,9 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * Auto-cancel and 100% refund orders that exceed the 15-minute kitchen acceptance SLA.
    */
   async checkKitchenTimeouts(): Promise<{ checked: number; timedOutCount: number }> {
+    // Re-attempt refunds Stripe did not accept earlier (safe: Stripe idempotency keys).
+    await this.paymentsService.retryUnfinishedRefunds().catch((e) => this.logger.warn(`Refund retry sweep: ${e.message}`));
+
     const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
     const stuckOrders = await this.prisma.order.findMany({
       where: {
@@ -420,7 +583,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       try {
         await this.cancelOrder(
           order.id,
-          'Kitchen acceptance SLA timeout exceeded (15 minutes). Automatic full refund initiated to guarantee customer trust.'
+          'Kitchen acceptance SLA timeout exceeded (15 minutes). Automatic full refund initiated to guarantee customer trust.',
+          { forceFullRefund: true, createdBy: 'SYSTEM' }
         );
         this.logger.log(`Auto-refunded timed out order ${order.orderNumber}`);
       } catch (err: any) {

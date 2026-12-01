@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { saveOrderAccess } from '@/lib/orderAccess';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -16,6 +17,7 @@ export default function OrdersListPage() {
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [lookupNumber, setLookupNumber] = useState('');
+  const [lookupEmail, setLookupEmail] = useState('');
 
   useEffect(() => {
     async function loadOrders() {
@@ -34,9 +36,11 @@ export default function OrdersListPage() {
 
   const handleLookup = (e: React.FormEvent) => {
     e.preventDefault();
-    if (lookupNumber.trim()) {
-      router.push(`/orders/${lookupNumber.trim()}`);
-    }
+    const ref = lookupNumber.trim();
+    if (!ref) return;
+    // Guests prove ownership with the checkout email; it is kept in this tab only, not in the URL.
+    if (lookupEmail.trim()) saveOrderAccess(ref, { email: lookupEmail.trim() });
+    router.push(`/orders/${encodeURIComponent(ref)}`);
   };
 
   return (
@@ -61,6 +65,15 @@ export default function OrdersListPage() {
               onChange={(e) => setLookupNumber(e.target.value)}
               className="flex-1 px-4 py-2.5 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent min-h-[44px]"
             />
+            {!user && (
+              <input
+                type="email"
+                placeholder="Email used at checkout"
+                value={lookupEmail}
+                onChange={(e) => setLookupEmail(e.target.value)}
+                className="flex-1 px-4 py-2.5 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent min-h-[44px]"
+              />
+            )}
             <Button
               type="submit"
               variant="primary"

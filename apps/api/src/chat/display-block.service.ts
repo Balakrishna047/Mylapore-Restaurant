@@ -48,6 +48,8 @@ export interface MenuItemDetailData {
   dietaryTags: string[];
   spiceLevel: string;
   allergens: string[];
+  /** false = allergens not reviewed (an empty list never means allergen-free). */
+  allergensReviewed: boolean;
   ingredients: string[];
   nutritionServing: string;
   reheatingInstructions: string;
@@ -145,6 +147,7 @@ export class DisplayBlockService {
         dietaryTags: this.parseArrayString(item.dietaryTags),
         spiceLevel: item.spiceLevel || 'MEDIUM',
         allergens: this.parseArrayString(item.allergens),
+        allergensReviewed: this.parseArrayString(item.allergens).length > 0,
         ingredients: this.parseArrayString(item.ingredients),
         nutritionServing: item.nutritionServing || '1 serving',
         reheatingInstructions:
@@ -155,13 +158,37 @@ export class DisplayBlockService {
     };
   }
 
+  private async resolveCatalogVersion(explicitVersion?: string): Promise<string> {
+    if (explicitVersion && explicitVersion.trim()) {
+      return explicitVersion.trim();
+    }
+    try {
+      const latest = await this.prisma?.menuItem?.findFirst?.({
+        where: { isAvailable: true },
+        orderBy: { updatedAt: 'desc' },
+        select: { updatedAt: true }
+      });
+      if (latest?.updatedAt) {
+        const iso = new Date(latest.updatedAt).toISOString();
+        if (iso.length >= 10) {
+          return `live-${iso.slice(0, 10)}`;
+        }
+      }
+    } catch {
+      // Minimal test mocks may omit menuItem.findFirst; fall back cleanly.
+    }
+    return 'UNVERSIONED';
+  }
+
   async persistDisplayBlocks(
     sessionId: string,
     turnId: string,
     requestId: string,
-    blocks: Array<{ type: string; payload: any }>
+    blocks: Array<{ type: string; payload: any }>,
+    catalogVersion?: string
   ) {
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours TTL
+    const resolvedVersion = blocks.length > 0 ? await this.resolveCatalogVersion(catalogVersion) : 'UNVERSIONED';
 
     const createdBlocks = [];
     for (const block of blocks) {
@@ -170,7 +197,7 @@ export class DisplayBlockService {
           sessionId,
           turnId,
           requestId,
-          catalogVersion: 'v1.0.0-pilot',
+          catalogVersion: resolvedVersion,
           type: block.type,
           payload: JSON.stringify(block.payload),
           expiresAt

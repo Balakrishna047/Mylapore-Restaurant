@@ -47,12 +47,14 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* Quick test credentials */}
+        {/* Demo credentials — shown only in builds that opt in with NEXT_PUBLIC_SHOW_DEMO_LOGINS=true */}
+        {process.env.NEXT_PUBLIC_SHOW_DEMO_LOGINS === 'true' && (
         <div className="p-3 bg-[#FAF4E8] rounded-xl border border-[#E7DFD5] text-[11px] text-[#78716C] space-y-1">
           <p className="font-bold text-[#1C1917]">Demo Credentials:</p>
           <p>Customer: <code className="bg-white px-1 py-0.5 rounded">customer@example.com</code> / <code className="bg-white px-1 py-0.5 rounded">Password123!</code></p>
           <p>Kitchen Staff: <code className="bg-white px-1 py-0.5 rounded">kitchen@mylaporeexpress.com</code> / <code className="bg-white px-1 py-0.5 rounded">Password123!</code></p>
         </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

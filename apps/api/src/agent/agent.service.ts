@@ -3,24 +3,20 @@ import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { SupportService } from '../support/support.service';
 import { OutboxService } from '../integrations/outbox.service';
+import { PolicyService } from '../policy/policy.service';
+import * as crypto from 'crypto';
 
-interface CancellationPreviewCache {
-  orderId: string;
-  eligible: boolean;
-  refundPercentage: number;
-  refundAmount: number;
-  expiresAt: Date;
-}
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PREVIEW_SCOPE = 'AGENT_CANCEL_PREVIEW';
 
 @Injectable()
 export class AgentService {
-  private previews = new Map<string, CancellationPreviewCache>();
-
   constructor(
     private prisma: PrismaService,
     private ordersService: OrdersService,
     private supportService: SupportService,
-    private outboxService: OutboxService
+    private outboxService: OutboxService,
+    private policyService: PolicyService
   ) {}
 
   async listMenuCategories(params: { outletId?: string }) {
@@ -62,34 +58,33 @@ export class AgentService {
     limit?: number;
   }) {
     const correlationId = `corr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const limit = Math.min(params.limit || 6, 12);
+    const limit = Math.min(Math.max(Number(params.limit) || 6, 1), 12);
 
     const where: any = { isAvailable: true };
 
     if (params.query) {
       where.OR = [
-        { name: { contains: params.query } },
-        { description: { contains: params.query } }
+        { name: { contains: params.query, mode: 'insensitive' } },
+        { description: { contains: params.query, mode: 'insensitive' } }
       ];
     }
 
-    const items = await this.prisma.menuItem.findMany({
-      where,
-      take: limit,
-      include: { category: true }
-    });
+    // Dietary tags are stored as JSON text, so filter first and only then apply the limit.
+    const items = await this.prisma.menuItem.findMany({ where, include: { category: true } });
 
     let filtered = items;
     if (params.dietaryTags && params.dietaryTags.length > 0) {
+      const wanted = params.dietaryTags.map((t) => String(t).toUpperCase());
       filtered = items.filter((item) => {
         try {
           const tags: string[] = JSON.parse(item.dietaryTags || '[]');
-          return params.dietaryTags!.some((tag) => tags.includes(tag.toUpperCase()));
+          return wanted.some((tag) => tags.includes(tag));
         } catch {
-          return true;
+          return false;
         }
       });
     }
+    filtered = filtered.slice(0, limit);
 
     const mapped = filtered.map((item) => ({
       id: item.id,
@@ -130,6 +125,14 @@ export class AgentService {
       throw new NotFoundException(`Menu item not found: ${itemId}`);
     }
 
+    let allergensList: string[] = [];
+    try {
+      const parsed = JSON.parse((item as any).allergens || '[]');
+      allergensList = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      allergensList = [];
+    }
+
     return {
       id: item.id,
       name: item.name,
@@ -150,6 +153,13 @@ export class AgentService {
         }
       })(),
       spiceLevel: item.spiceLevel,
+      allergens: allergensList,
+      // An empty allergen list means "not reviewed" - NEVER "allergen-free".
+      allergensReviewed: allergensList.length > 0,
+      allergenNotice:
+        allergensList.length > 0
+          ? `Contains/may contain: ${allergensList.join(', ')}`
+          : 'Allergen information has not been reviewed for this dish. Do not treat it as allergen-free; ask the kitchen.',
       nutritionServing: item.nutritionServing,
       reheatingInstructions: item.reheatingInstructions,
       variants: item.variants.map((v) => ({
@@ -161,82 +171,94 @@ export class AgentService {
     };
   }
 
-  async getOrderStatus(orderId: string, currentUser?: any) {
-    const order = await this.prisma.order.findFirst({
-      where: {
-        OR: [{ id: orderId }, { orderNumber: orderId }]
-      },
-      include: { items: true, history: { orderBy: { createdAt: 'asc' } } }
-    });
+  // ---------------------------------------------------------------------------
+  // Customer-scoped order actions. The gateway key proves the CALLER is Salesforce, not who the customer
+  // is, so every order action must present the customer's email and it must match the order.
+  // A mismatch is reported as "not found" (no existence oracle).
+  // ---------------------------------------------------------------------------
 
-    if (!order) {
-      throw new NotFoundException(`Order not found or inaccessible`);
+  private normalizeEmail(email?: string): string {
+    const e = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!e || e.length > 254 || !EMAIL_RE.test(e)) {
+      throw new BadRequestException('A valid customerEmail is required for order actions');
     }
+    return e;
+  }
+
+  private async findOrderForCustomer(orderIdOrNumber: string, customerEmail?: string, include?: any) {
+    const email = this.normalizeEmail(customerEmail);
+    const order: any = await this.prisma.order.findFirst({
+      where: { OR: [{ id: orderIdOrNumber }, { orderNumber: orderIdOrNumber }] },
+      ...(include ? { include } : {})
+    });
+    if (!order || !order.guestEmail || order.guestEmail.trim().toLowerCase() !== email) {
+      throw new NotFoundException('Order not found or inaccessible');
+    }
+    return { order, email };
+  }
+
+  async getOrderStatus(orderId: string, customerEmail?: string) {
+    const { order } = await this.findOrderForCustomer(orderId, customerEmail, {
+      items: true,
+      history: { orderBy: { createdAt: 'asc' } }
+    });
 
     return {
       orderId: order.id,
       orderNumber: order.orderNumber,
       status: order.status,
+      paymentStatus: order.paymentStatus,
       lastUpdatedAt: order.updatedAt.toISOString(),
       deliverySlot: order.deliverySlot,
       totalMinor: Math.round(order.total * 100),
       customerMessage:
-        order.status === 'PREPARING'
-          ? 'Your authentic South Indian meal is currently being freshly cooked and blast-chilled to 38°F.'
+        order.status === 'PENDING_PAYMENT'
+          ? 'This order is waiting for payment and has not been confirmed yet.'
           : order.status === 'CONFIRMED'
-          ? 'Your order is confirmed and queued for kitchen preparation.'
+          ? 'Your order is confirmed and queued for the kitchen.'
+          : order.status === 'PREPARING'
+          ? 'Your order is being prepared.'
           : order.status === 'OUT_FOR_DELIVERY'
-          ? 'Your meal is in thermal transit to your doorstep.'
+          ? 'Your order is out for delivery.'
           : `Order status is currently ${order.status}.`,
-      itemCount: order.items.reduce((acc, i) => acc + i.quantity, 0)
+      itemCount: (order.items || []).reduce((acc: number, i: any) => acc + i.quantity, 0)
     };
   }
 
-  async previewCancellation(orderId: string) {
-    const order = await this.prisma.order.findFirst({
-      where: {
-        OR: [{ id: orderId }, { orderNumber: orderId }]
+  async previewCancellation(orderId: string, customerEmail?: string) {
+    const { order, email } = await this.findOrderForCustomer(orderId, customerEmail);
+
+    const percent = await this.policyService.refundPercentFor(order.status);
+    const eligible = percent !== null;
+    const paid = order.paymentStatus === 'SUCCEEDED';
+    const refundPercentage = eligible ? percent! : 0;
+    const refundAmount = eligible && paid ? Number(((order.total * refundPercentage) / 100).toFixed(2)) : 0;
+
+    const explanation = !eligible
+      ? `Cancellation is not permitted once the order is in ${order.status} stage.`
+      : !paid
+      ? 'No payment has been taken for this order, so there is nothing to refund.'
+      : `${refundPercentage}% refund is eligible under the current cancellation policy.`;
+
+    const previewId = `prev_${crypto.randomBytes(16).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+    // Stored in the database (not process memory) so any server instance can confirm it.
+    await this.prisma.idempotencyRecord.create({
+      data: {
+        key: `agent-cancel-preview:${previewId}`,
+        scope: PREVIEW_SCOPE,
+        responseBody: JSON.stringify({ orderId: order.id, email, eligible, refundPercentage, refundAmount, expiresAt: expiresAt.toISOString() }),
+        statusCode: 200
       }
-    });
-
-    if (!order) {
-      throw new NotFoundException(`Order not found`);
-    }
-
-    const eligibleStatuses = ['PENDING_PAYMENT', 'PAID', 'CONFIRMED', 'ACCEPTED'];
-    const isEligible = eligibleStatuses.includes(order.status);
-
-    let refundPercentage = 0;
-    let explanation = '';
-
-    if (order.status === 'PENDING_PAYMENT' || order.status === 'PAID' || order.status === 'CONFIRMED') {
-      refundPercentage = 100;
-      explanation = '100% full refund eligible because cooking has not yet started.';
-    } else if (order.status === 'ACCEPTED') {
-      refundPercentage = 50;
-      explanation = '50% partial refund eligible because the kitchen has already reserved perishable ingredients.';
-    } else {
-      refundPercentage = 0;
-      explanation = `Cancellation is not permitted once the order is in ${order.status} stage due to blast-chilled food safety guidelines.`;
-    }
-
-    const previewId = `prev_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 min expiry
-
-    this.previews.set(previewId, {
-      orderId: order.id,
-      eligible: isEligible,
-      refundPercentage,
-      refundAmount: Number(((order.total * refundPercentage) / 100).toFixed(2)),
-      expiresAt
     });
 
     return {
       previewId,
       orderId: order.id,
-      eligible: isEligible,
+      eligible,
       refundPercentage,
-      refundAmount: Number(((order.total * refundPercentage) / 100).toFixed(2)),
+      refundAmount,
       explanation,
       expiresAt: expiresAt.toISOString()
     };
@@ -244,19 +266,21 @@ export class AgentService {
 
   async submitCancellation(
     orderId: string,
-    body: { previewId: string; confirmation: boolean; reasonCode?: string },
+    body: { previewId: string; confirmation: boolean; reasonCode?: string; customerEmail?: string },
     idempotencyKey?: string
   ) {
-    if (!body.confirmation) {
+    if (body.confirmation !== true) {
       throw new BadRequestException('Confirmation boolean must be explicitly true');
     }
+    if (typeof body.previewId !== 'string' || !body.previewId) {
+      throw new BadRequestException('previewId is required');
+    }
 
-    const key = idempotencyKey || `agentforce-cancellation-${body.previewId}`;
+    const { order, email } = await this.findOrderForCustomer(orderId, body.customerEmail);
 
-    // Concurrency / Idempotency Check: Guard against duplicate refund submissions
-    const existing = await this.prisma.idempotencyRecord.findUnique({
-      where: { key }
-    });
+    // Idempotency is scoped to this order so a key can never replay another order's result.
+    const key = `agent-cancel:${order.id}:${idempotencyKey || body.previewId}`;
+    const existing = await this.prisma.idempotencyRecord.findUnique({ where: { key } });
     if (existing) {
       try {
         return JSON.parse(existing.responseBody);
@@ -265,47 +289,59 @@ export class AgentService {
       }
     }
 
-    const preview = this.previews.get(body.previewId);
-    if (!preview) {
+    const previewRow = await this.prisma.idempotencyRecord.findUnique({ where: { key: `agent-cancel-preview:${body.previewId}` } });
+    const preview = previewRow ? JSON.parse(previewRow.responseBody) : null;
+    if (!preview || preview.orderId !== order.id || preview.email !== email) {
       throw new BadRequestException('Cancellation preview has expired or is invalid. Please request a new preview.');
     }
-
-    if (new Date() > preview.expiresAt) {
-      this.previews.delete(body.previewId);
+    if (new Date() > new Date(preview.expiresAt)) {
       throw new ConflictException('Cancellation preview has expired. Please refresh cancellation preview.');
     }
-
     if (!preview.eligible) {
       throw new BadRequestException('This order is not eligible for cancellation.');
     }
 
-    const result = await this.ordersService.cancelOrder(
-      preview.orderId,
-      body.reasonCode || 'Agentforce customer requested cancellation'
+    const result: any = await this.ordersService.cancelOrder(
+      order.id,
+      body.reasonCode || 'Agentforce customer requested cancellation',
+      { createdBy: 'AGENTFORCE' }
     );
+    const outcome = result?.refundOutcome as { accepted: boolean; status: string; amount: number } | null | undefined;
 
-    this.previews.delete(body.previewId);
+    // Only claim a refund when the payment provider accepted it.
+    let refundStatus: 'REFUNDED' | 'REFUND_PENDING' | 'NO_PAYMENT_TAKEN';
+    let message: string;
+    if (!outcome || outcome.status === 'NONE') {
+      refundStatus = 'NO_PAYMENT_TAKEN';
+      message = 'Order cancelled. No payment had been taken, so nothing needs to be refunded.';
+    } else if (outcome.accepted && outcome.status === 'SUCCEEDED') {
+      refundStatus = 'REFUNDED';
+      message = `Order cancelled. A refund of $${outcome.amount.toFixed(2)} was accepted by the payment provider; it can take several business days to appear.`;
+    } else if (outcome.accepted) {
+      // Stripe took the request but has not settled it; it can still fail, so do not call it refunded.
+      refundStatus = 'REFUND_PENDING';
+      message = `Order cancelled. A refund of $${outcome.amount.toFixed(2)} has been submitted to the payment provider and is being processed; we will confirm once it completes.`;
+    } else {
+      refundStatus = 'REFUND_PENDING';
+      message = `Order cancelled, but the refund of $${outcome.amount.toFixed(2)} could not be completed yet. It has been queued for retry and the team will follow up; no refund has been issued so far.`;
+    }
 
     const responsePayload = {
       success: true,
-      orderId: preview.orderId,
+      orderId: order.id,
       status: 'CANCELLED',
-      refundAmount: preview.refundAmount,
-      message: `Order successfully cancelled with ${preview.refundPercentage}% refund ($${preview.refundAmount.toFixed(2)})`
+      refundStatus,
+      refundAmount: outcome?.accepted ? outcome.amount : 0,
+      message
     };
 
-    // Store in IdempotencyRecord table to prevent duplicate refunds
+    await this.prisma.idempotencyRecord.deleteMany({ where: { key: `agent-cancel-preview:${body.previewId}` } });
     try {
       await this.prisma.idempotencyRecord.create({
-        data: {
-          key,
-          scope: 'AGENTFORCE_CANCELLATION',
-          responseBody: JSON.stringify(responsePayload),
-          statusCode: 202
-        }
+        data: { key, scope: 'AGENTFORCE_CANCELLATION', responseBody: JSON.stringify(responsePayload), statusCode: 202 }
       });
     } catch {
-      // If concurrent insert occurred, response is still valid
+      // concurrent insert: the response is still valid
     }
 
     return responsePayload;
@@ -319,21 +355,48 @@ export class AgentService {
     customerEmail?: string;
     customerName?: string;
   }) {
+    const category = typeof body?.category === 'string' ? body.category.trim() : '';
+    if (!category || category.length > 64 || !/^[A-Za-z0-9 _\-/&]+$/.test(category)) {
+      throw new BadRequestException('category is required (letters, numbers, spaces, - _ / & only; max 64)');
+    }
+    const summary = typeof body?.summary === 'string' ? body.summary.trim() : '';
+    if (summary.length < 10 || summary.length > 2000) {
+      throw new BadRequestException('summary must be between 10 and 2000 characters');
+    }
+    const email = this.normalizeEmail(body.customerEmail);
+    const name = typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 100) : '';
+    const channel = (body.preferredContactChannel || 'CHAT').toUpperCase();
+    if (!['CHAT', 'EMAIL', 'PHONE'].includes(channel)) {
+      throw new BadRequestException('preferredContactChannel must be CHAT, EMAIL or PHONE');
+    }
+
+    let orderId: string | undefined;
+    if (body.orderId) {
+      orderId = (await this.findOrderForCustomer(body.orderId, email)).order.id;
+    }
+
+    const lower = category.toLowerCase();
     const ticket = await this.supportService.createSupportTicket({
-      orderId: body.orderId,
-      category: body.category,
-      subject: `[Agentforce Case] ${body.category}`,
-      description: `${body.summary} (Preferred channel: ${body.preferredContactChannel || 'CHAT'})`,
-      customerEmail: body.customerEmail || 'customer@mylaporeexpress.com',
-      customerName: body.customerName || 'Valued Customer',
-      priority: body.category.toLowerCase().includes('wrong') || body.category.toLowerCase().includes('missing') ? 'HIGH' : 'NORMAL'
+      orderId,
+      category,
+      subject: `[Agentforce Case] ${category}`,
+      description: `${summary} (Preferred channel: ${channel})`,
+      customerEmail: email,
+      customerName: name || email,
+      priority: lower.includes('wrong') || lower.includes('missing') ? 'HIGH' : 'NORMAL'
     } as any);
 
+    const synced = !!ticket.salesforceCaseId;
     return {
       success: true,
-      caseNumber: ticket.salesforceCaseId || `500_LOC_${ticket.id.substring(0, 8)}`,
-      status: 'SUBMITTED',
-      message: 'Support case created and escalated to Mylapore Service Cloud queue.'
+      ticketReference: ticket.id,
+      // Only a real Service Cloud case id; null when the case was not created there.
+      caseNumber: ticket.salesforceCaseId || null,
+      syncedToServiceCloud: synced,
+      status: 'RECORDED',
+      message: synced
+        ? 'Support request recorded and sent to the Service Cloud queue.'
+        : `Support request recorded (reference ${ticket.id}). It has not been created in Service Cloud yet; the team will follow up by email.`
     };
   }
 }

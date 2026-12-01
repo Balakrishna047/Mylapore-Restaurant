@@ -221,7 +221,7 @@ export default function CategoryPage() {
     } else if (sortBy === 'price_desc') {
       result.sort((a, b) => b.basePrice - a.basePrice);
     } else if (sortBy === 'rating_desc') {
-      result.sort((a, b) => (b.rating || 5.0) - (a.rating || 5.0));
+      result.sort((a, b) => ((b.reviewCount || 0) > 0 ? b.rating || 0 : 0) - ((a.reviewCount || 0) > 0 ? a.rating || 0 : 0));
     } else if (sortBy === 'popular_desc') {
       const getOrderWeight = (badge?: string) => {
         if (!badge) return 0;

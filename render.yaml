@@ -7,7 +7,14 @@ services:
     env: node
     plan: free
     region: oregon
-    buildCommand: pnpm install && pnpm build:api && pnpm db:push:pg && pnpm db:seed
+    # Schema changes ship as versioned migrations (apps/api/prisma/migrations) applied with `prisma migrate deploy`.
+    # NEVER `db push` in production. No seeding on deploy (the dev seed refuses to run in production).
+    # First deploy against a database that was created by the old `db push`: run ONCE from a shell:
+    #   pnpm --filter @mylapore/api prisma:migrate:baseline:pg
+    # (marks the 0_init baseline as applied; later migrations then apply normally).
+    # Empty database: migrate deploy creates everything; then import the catalog once:
+    #   NODE_ENV=production pnpm db:import-menu -- --yes
+    buildCommand: pnpm install && pnpm build:api && pnpm db:migrate:deploy
     startCommand: node apps/api/dist/main.js
     healthCheckPath: /api/v1/health
     envVars:
@@ -17,8 +24,6 @@ services:
         value: 4000
       - key: DATABASE_URL
         sync: false
-      - key: REDIS_URL
-        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRES_IN
@@ -27,16 +32,45 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
+      # Browser-safe Stripe key (pk_...) returned by GET /payments/config for Stripe Elements
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      # Only set to "true" to run a public DEMO checkout with NO Stripe key (no money moves). Leave unset in real use:
+      # without STRIPE_SECRET_KEY and without this flag, checkout is refused in production.
+      - key: PAYMENTS_DEMO_MODE
+        sync: false
       - key: SALESFORCE_ENABLED
         value: "true"
       - key: SALESFORCE_INSTANCE_URL
-        value: "https://orgfarm-aa5be92666-dev-ed.develop.my.salesforce.com"
+        sync: false
       - key: SALESFORCE_AGENT_ID
-        value: "0XxgK000002YIJ7SAO"
+        sync: false
       - key: SALESFORCE_CLIENT_ID
         sync: false
       - key: SALESFORCE_CLIENT_SECRET
         sync: false
+      # Agentforce -> API gateway keys. REQUIRED: /agent/* rejects every call until set (no defaults).
+      # Use the same value in the Salesforce External Credential.
+      - key: AGENTFORCE_API_KEY
+        sync: false
+      - key: X_GATEWAY_AUTH
+        sync: false
+      # Salesforce -> API webhook HMAC secret (webhook is rejected in production without it)
+      - key: SALESFORCE_WEBHOOK_SECRET
+        sync: false
+      # /agent/* turn-token enforcement: optional (default) | writes | required. Keep optional until the
+      # Salesforce actions forward turn_token as the x-turn-token header.
+      - key: AGENT_TURN_TOKEN_MODE
+        value: optional
+      # Signs guest order-access tokens
+      - key: ORDER_ACCESS_SECRET
+        generateValue: true
+      # Signs chat turn tokens (stable across restarts)
+      - key: CHAT_HMAC_SECRET
+        generateValue: true
+      # Browser origins allowed to call the API with credentials
+      - key: CORS_ORIGINS
+        value: "https://mylapore-express-web.onrender.com"
 
   # ===============================================
   # Mylapore Express - Next.js Frontend Web Service

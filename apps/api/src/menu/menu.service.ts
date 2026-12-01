@@ -44,8 +44,8 @@ export class MenuService {
 
     if (params.search) {
       where.OR = [
-        { name: { contains: params.search } },
-        { description: { contains: params.search } }
+        { name: { contains: params.search, mode: 'insensitive' } },
+        { description: { contains: params.search, mode: 'insensitive' } }
       ];
     }
 
@@ -123,6 +123,8 @@ export class MenuService {
       categoryName: item.category?.name,
       dietaryTags,
       allergens,
+      // An empty allergen list means "not reviewed" - never "allergen-free".
+      allergensReviewed: Array.isArray(allergens) && allergens.length > 0,
       ingredients
     };
   }

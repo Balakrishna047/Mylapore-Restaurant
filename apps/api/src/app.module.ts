@@ -15,6 +15,7 @@ import { DeliveryModule } from './delivery/delivery.module';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { AgentModule } from './agent/agent.module';
 import { ChatModule } from './chat/chat.module';
+import { PolicyModule } from './policy/policy.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -26,6 +27,7 @@ import { HealthController } from './health.controller';
       }
     ]),
     PrismaModule,
+    PolicyModule,
     AuthModule,
     RestaurantsModule,
     DeliveryModule,

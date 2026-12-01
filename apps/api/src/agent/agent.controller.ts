@@ -1,7 +1,8 @@
-import { Controller, Post, Get, Body, Param, Headers, UseGuards, Request } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiHeader, ApiSecurity } from '@nestjs/swagger';
+import { Controller, Post, Get, Body, Param, Headers, Query, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiHeader, ApiSecurity, ApiQuery } from '@nestjs/swagger';
 import { AgentService } from './agent.service';
 import { AgentforceApiKeyGuard } from '../common/agentforce-api-key.guard';
+import { AgentTurnTokenGuard, RequiresTurnToken } from '../common/agent-turn-token.guard';
 
 @ApiTags('Agent Gateway')
 @ApiSecurity('agentforce-key')
@@ -10,7 +11,12 @@ import { AgentforceApiKeyGuard } from '../common/agentforce-api-key.guard';
   required: true,
   description: 'Salesforce Agentforce Named Credential Secret Key'
 })
-@UseGuards(AgentforceApiKeyGuard)
+@ApiHeader({
+  name: 'x-turn-token',
+  required: false,
+  description: 'Per-turn capability the chat BFF passed to Agentforce as turn_token. Validated when present; required per AGENT_TURN_TOKEN_MODE.'
+})
+@UseGuards(AgentforceApiKeyGuard, AgentTurnTokenGuard)
 @Controller('agent')
 export class AgentController {
   constructor(private readonly agentService: AgentService) {}
@@ -69,20 +75,23 @@ export class AgentController {
     operationId: 'agentforceGetOrderStatus'
   })
   @ApiResponse({ status: 200, description: 'Order status' })
-  async getOrderStatus(@Param('orderId') orderId: string, @Request() req: any) {
-    return this.agentService.getOrderStatus(orderId, req?.user);
+  @ApiQuery({ name: 'customerEmail', required: true, description: 'Email the customer used for the order; must match' })
+  async getOrderStatus(@Param('orderId') orderId: string, @Query('customerEmail') customerEmail?: string) {
+    return this.agentService.getOrderStatus(orderId, customerEmail);
   }
 
+  @RequiresTurnToken()
   @Post('orders/:orderId/cancellation-preview')
   @ApiOperation({
     summary: 'Preview order cancellation eligibility and consequences',
     operationId: 'agentforcePreviewCancellation'
   })
   @ApiResponse({ status: 200, description: 'Cancellation preview' })
-  async previewCancellation(@Param('orderId') orderId: string) {
-    return this.agentService.previewCancellation(orderId);
+  async previewCancellation(@Param('orderId') orderId: string, @Body() body: { customerEmail?: string }) {
+    return this.agentService.previewCancellation(orderId, body?.customerEmail);
   }
 
+  @RequiresTurnToken()
   @Post('orders/:orderId/cancellation')
   @ApiOperation({
     summary: 'Submit confirmed cancellation request',
@@ -92,12 +101,13 @@ export class AgentController {
   @ApiResponse({ status: 202, description: 'Cancellation request accepted' })
   async submitCancellation(
     @Param('orderId') orderId: string,
-    @Body() body: { previewId: string; confirmation: boolean; reasonCode?: string },
+    @Body() body: { previewId: string; confirmation: boolean; reasonCode?: string; customerEmail?: string },
     @Headers('Idempotency-Key') idempotencyKey?: string
   ) {
     return this.agentService.submitCancellation(orderId, body, idempotencyKey);
   }
 
+  @RequiresTurnToken()
   @Post('support/cases')
   @ApiOperation({
     summary: 'Create support case via Agentforce',

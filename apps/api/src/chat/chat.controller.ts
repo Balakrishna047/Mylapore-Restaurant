@@ -78,8 +78,13 @@ export class ChatController {
     operationId: 'chatGetDisplayBlocks'
   })
   @ApiResponse({ status: 200, description: 'Display blocks array' })
-  async getDisplayBlocks(@Param('turnId') turnId: string) {
-    return this.chatService.getDisplayBlocksByTurn(turnId);
+  @ApiHeader({ name: 'x-chat-session-token', required: true, description: 'Session that owns the turn' })
+  async getDisplayBlocks(
+    @Param('turnId') turnId: string,
+    @Headers('x-chat-session-token') sessionToken?: string
+  ) {
+    if (!sessionToken) throw new BadRequestException('Header x-chat-session-token is required');
+    return this.chatService.getDisplayBlocksByTurn(turnId, sessionToken);
   }
 
   @Get('simple-menu/categories')

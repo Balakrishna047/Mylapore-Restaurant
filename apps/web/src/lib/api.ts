@@ -1,3 +1,4 @@
+import { OrderAccess, orderAccessHeaders } from './orderAccess';
 const rawApiUrl = process.env.API_URL || (process.env.NODE_ENV === 'production' ? 'https://mylapore-express-api.onrender.com' : 'http://localhost:4000');
 const normalizedUrl = rawApiUrl.startsWith('http') ? rawApiUrl : `http://${rawApiUrl}:4000`;
 const serverApiBase = normalizedUrl.endsWith('/api/v1') ? normalizedUrl : `${normalizedUrl.replace(/\/+$/, '')}/api/v1`;
@@ -13,8 +14,9 @@ function getAuthHeader(): Record<string, string> {
 function getSessionToken(): string {
   if (typeof window === 'undefined') return '';
   let token = localStorage.getItem('mylapore_session_token');
-  if (!token || token === 'guest_default') {
-    token = 'guest_' + Math.random().toString(36).substring(2, 12);
+  // Cart capability: must be unguessable (the API rejects short/weak tokens). Legacy short tokens are replaced.
+  if (!token || token === 'guest_default' || token.length < 32) {
+    token = 'guest_' + crypto.randomUUID();
     localStorage.setItem('mylapore_session_token', token);
   }
   return token;
@@ -170,12 +172,14 @@ export const api = {
     request<any>('/checkout/quote', { method: 'POST', body: JSON.stringify(data) }),
   createOrderIntent: (data: any) =>
     request<any>('/checkout/create-intent', { method: 'POST', body: JSON.stringify(data) }),
-  getOrder: (idOrNumber: string) => request<any>(`/orders/${idOrNumber}`),
+  // Ownership proof (checkout token or guest email) is sent as headers, never in the URL.
+  getOrder: (idOrNumber: string, access?: OrderAccess) =>
+    request<any>(`/orders/${encodeURIComponent(idOrNumber)}`, { headers: orderAccessHeaders(access) }),
   listOrders: (status?: string) => request<any[]>(`/orders${status ? `?status=${status}` : ''}`),
-  rescheduleOrder: (id: string, newDeliverySlot: string, reason?: string) =>
-    request<any>(`/orders/${id}/reschedule`, { method: 'POST', body: JSON.stringify({ newDeliverySlot, reason }) }),
-  cancelOrder: (id: string, reason: string) =>
-    request<any>(`/orders/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  rescheduleOrder: (id: string, newDeliverySlot: string, reason?: string, access?: OrderAccess) =>
+    request<any>(`/orders/${id}/reschedule`, { method: 'POST', body: JSON.stringify({ newDeliverySlot, reason }), headers: orderAccessHeaders(access) }),
+  cancelOrder: (id: string, reason: string, access?: OrderAccess) =>
+    request<any>(`/orders/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason }), headers: orderAccessHeaders(access) }),
   advanceOrderStatus: (id: string, status: string, note?: string) =>
     request<any>(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status, note }) }),
 
@@ -210,7 +214,10 @@ export const api = {
   },
   getAuditLogs: () => request<any[]>('/admin/audit-logs'),
 
-  // Simulated Payment confirmation helper
+  getPaymentConfig: () =>
+    request<{ mode: 'STRIPE' | 'SIMULATED'; publishableKey: string | null }>('/payments/config'),
+
+  // Demo-mode payment confirmation (API accepts it only while Stripe is not configured)
   confirmTestPayment: (paymentIntentId: string) =>
     request<any>('/payments/test-confirm', { method: 'POST', body: JSON.stringify({ paymentIntentId }) }),
 

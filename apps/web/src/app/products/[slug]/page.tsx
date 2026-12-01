@@ -316,18 +316,26 @@ export default function ProductDetailPage() {
             <div className="p-4 rounded-xl bg-surface-muted border border-border text-xs space-y-2">
               <div className="flex items-center gap-2 font-bold text-foreground">
                 <ShieldAlert className="w-4 h-4 text-warning" />
-                <span>Contains</span>
+                <span>Allergens</span>
               </div>
-              <div className="flex gap-2 flex-wrap">
-                {(dish.allergens && dish.allergens.length > 0 ? dish.allergens : ['Wheat', 'Sesame']).map((all: string) => (
-                  <span key={all} className="px-2 py-0.5 rounded bg-surface border border-border text-[11px] font-medium text-foreground">
-                    {all}
-                  </span>
-                ))}
-              </div>
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
-                Allergens come from authentic traditional recipes. Kitchen handles milk, tree nuts, peanuts, wheat and sesame.
-              </p>
+              {(dish as any).allergensReviewed !== false && dish.allergens && dish.allergens.length > 0 ? (
+                <>
+                  <div className="flex gap-2 flex-wrap">
+                    {dish.allergens.map((all: string) => (
+                      <span key={all} className="px-2 py-0.5 rounded bg-surface border border-border text-[11px] font-medium text-foreground">
+                        {all}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Prepared in a shared kitchen. Please ask the kitchen if you have a severe allergy.
+                  </p>
+                </>
+              ) : (
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  Allergen information not yet reviewed - please ask the kitchen before ordering
+                </p>
+              )}
             </div>
 
             {/* Collapsible Accordions: Ingredients & Nutrition */}
@@ -408,15 +416,19 @@ export default function ProductDetailPage() {
               <h3 className="font-serif font-bold text-base text-foreground">
                 Customer Reviews
               </h3>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <div className="flex text-warning">
-                  {[...Array(5)].map((_, i) => (
-                    <Star key={i} className="w-4 h-4 fill-current" />
-                  ))}
+              {typeof dish.rating === 'number' && (dish.reviewCount || 0) > 0 ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <div className="flex text-warning">
+                    {[...Array(5)].map((_, i) => (
+                      <Star key={i} className={`w-4 h-4 ${i < Math.round(dish.rating as number) ? 'fill-current' : ''}`} />
+                    ))}
+                  </div>
+                  <span className="font-bold text-foreground">{(dish.rating as number).toFixed(1)}</span>
+                  <span>({dish.reviewCount} reviews)</span>
                 </div>
-                <span className="font-bold text-foreground">{dish.rating || 5.0}</span>
-                <span>({dish.reviewCount || 0} reviews)</span>
-              </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">No reviews yet.</p>
+              )}
 
               <div className="p-4 rounded-xl border border-dashed border-border bg-surface-muted/50 text-center text-xs text-muted-foreground">
                 <p className="mb-2">Sign in to leave a review for this dish</p>

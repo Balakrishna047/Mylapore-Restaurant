@@ -4,13 +4,72 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { saveOrderAccess } from '@/lib/orderAccess';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import { useLocation } from '@/context/LocationContext';
 import { useToast } from '@/context/ToastContext';
 import { Button } from '@/components/ui/Button';
-import { CreditCard, Clock, MapPin, ArrowRight, Lock, Check } from 'lucide-react';
+import { CreditCard, Clock, MapPin, ArrowRight, Lock, AlertTriangle } from 'lucide-react';
+import { loadStripe, type Stripe } from '@stripe/stripe-js';
+import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
 import { CheckoutQuoteDto } from '@mylapore/shared-types';
+
+interface PendingPayment {
+  orderNumber: string;
+  total: number;
+  clientSecret: string | null;
+  paymentIntentId: string | null;
+  mode: 'STRIPE' | 'SIMULATED';
+}
+
+function StripePayForm({ orderNumber, total }: { orderNumber: string; total: number }) {
+  const stripe = useStripe();
+  const elements = useElements();
+  const router = useRouter();
+  const [paying, setPaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handlePay = async () => {
+    if (!stripe || !elements || paying) return;
+    setPaying(true);
+    setError(null);
+    const { error: stripeError } = await stripe.confirmPayment({
+      elements,
+      confirmParams: { return_url: `${window.location.origin}/orders/${orderNumber}` },
+      redirect: 'if_required',
+    });
+    if (stripeError) {
+      setError(stripeError.message || 'Your payment could not be completed. Please try again.');
+      setPaying(false);
+      return;
+    }
+    // Never marked paid here: the order page waits for the server (Stripe webhook) to confirm.
+    router.push(`/orders/${orderNumber}`);
+  };
+
+  return (
+    <div className="space-y-3">
+      <PaymentElement />
+      {error && (
+        <p role="alert" className="text-xs text-destructive font-semibold">
+          {error}
+        </p>
+      )}
+      <Button
+        type="button"
+        onClick={handlePay}
+        disabled={!stripe || !elements || paying}
+        isLoading={paying}
+        variant="primary"
+        size="lg"
+        className="w-full uppercase tracking-wider font-bold"
+      >
+        Pay ${total.toFixed(2)}
+      </Button>
+    </div>
+  );
+}
 
 export default function CheckoutPage() {
   const router = useRouter();
@@ -32,16 +91,40 @@ export default function CheckoutPage() {
   const [specialInstructions, setSpecialInstructions] = useState('');
   const [guestName, setGuestName] = useState(user?.name || '');
   const [guestEmail, setGuestEmail] = useState(user?.email || '');
-  const [guestPhone, setGuestPhone] = useState(user?.phone || '(408) 555-0199');
+  const [guestPhone, setGuestPhone] = useState(user?.phone || '');
 
   const [quote, setQuote] = useState<CheckoutQuoteDto | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Card details state (PCI mock input)
-  const [cardNumber, setCardNumber] = useState('4242 •••• •••• 4242');
-  const [cardExpiry, setCardExpiry] = useState('12/28');
-  const [cardCvc, setCardCvc] = useState('888');
+  // Payment configuration (from the API) and the order already created for this checkout.
+  const [payMode, setPayMode] = useState<'STRIPE' | 'SIMULATED' | null>(null);
+  const [stripePromise, setStripePromise] = useState<Promise<Stripe | null> | null>(null);
+  const [pending, setPending] = useState<PendingPayment | null>(null);
+  const locked = !!pending;
+
+  useEffect(() => {
+    let live = true;
+    api
+      .getPaymentConfig()
+      .then((cfg) => {
+        if (!live) return;
+        const key = cfg.publishableKey || process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || null;
+        if (cfg.mode === 'STRIPE' && key) {
+          setStripePromise(loadStripe(key));
+          setPayMode('STRIPE');
+        } else {
+          setPayMode(cfg.mode === 'STRIPE' ? null : 'SIMULATED');
+        }
+      })
+      .catch(() => {
+        // Unknown mode: the server's create-intent response still decides; no demo banner is shown.
+        if (live) setPayMode(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // Client-side pricing calculation fallback to guarantee instant UI reactivity
   const cartSubtotal = cart?.subtotal || 0;
@@ -96,8 +179,15 @@ export default function CheckoutPage() {
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pending) return; // order already created: never create a second one
     if (!cart || cart.items.length === 0) {
       toast.warning('Empty Cart', 'Please add dishes to checkout.');
+      return;
+    }
+
+    // Guests must give a real email: it is how they prove ownership of the order later.
+    if (!user && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim())) {
+      toast.warning('Email Required', 'Please enter the email address for your order confirmation.');
       return;
     }
 
@@ -113,21 +203,49 @@ export default function CheckoutPage() {
         couponCode: appliedCoupon || undefined,
         tip,
         specialInstructions,
-        guestName: user ? user.name : guestName || 'Valued Guest',
-        guestEmail: user ? user.email : guestEmail || 'customer@example.com',
-        guestPhone: user ? user.phone : guestPhone || '(925) 238-3736',
+        guestName: user ? user.name : guestName.trim() || undefined,
+        guestEmail: user ? user.email : guestEmail.trim(),
+        guestPhone: user ? user.phone : guestPhone.trim() || undefined,
       });
 
-      // Confirm payment through webhook/test helper
-      if (res.paymentIntent?.paymentIntentId) {
+      // Remember this browser's proof of ownership for the order page (guests included).
+      if (res.accessToken) saveOrderAccess(res.order.orderNumber, { token: res.accessToken });
+
+      const orderNumber = res.order.orderNumber;
+      const total = Number(res.order.total ?? displayTotal);
+
+      if (res.paymentMode === 'SIMULATED' && res.paymentIntent?.paymentIntentId) {
+        // Demo store: no Stripe account is configured, so no card is charged.
         await api.confirmTestPayment(res.paymentIntent.paymentIntentId);
+        toast.success('Demo Order Placed', `Order #${orderNumber} placed. No card was charged (demo mode).`);
+        await refreshCart();
+        router.push(`/orders/${orderNumber}`);
+        return;
       }
 
-      toast.success('Order Placed Successfully!', `Order #${res.order.orderNumber} confirmed.`);
-      await refreshCart();
-      router.push(`/orders/${res.order.orderNumber}`);
+      if (res.paymentMode === 'STRIPE' && res.paymentIntent?.clientSecret) {
+        if (!stripePromise) {
+          const cfg = await api.getPaymentConfig().catch(() => null);
+          const key = cfg?.publishableKey || process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
+          if (!key) throw new Error('Card payments are not available right now. Your order is saved as awaiting payment.');
+          setStripePromise(loadStripe(key));
+        }
+        setPayMode('STRIPE');
+        setPending({
+          orderNumber,
+          total,
+          clientSecret: res.paymentIntent.clientSecret,
+          paymentIntentId: res.paymentIntent.paymentIntentId,
+          mode: 'STRIPE',
+        });
+        setIsSubmitting(false);
+        toast.info('Order Created', `Order #${orderNumber} is awaiting payment. Enter your card details below.`);
+        return;
+      }
+
+      throw new Error('Payment could not be started. Please try again.');
     } catch (err: any) {
-      toast.error('Payment Failed', err.message || 'Please check your payment details.');
+      toast.error('Could not start payment', err.message || 'Please try again.');
       setIsSubmitting(false);
     }
   };
@@ -159,6 +277,20 @@ export default function CheckoutPage() {
         <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           {/* Left Form: Details, Fulfillment, Slot, Payment */}
           <div className="lg:col-span-7 space-y-6">
+            {payMode === 'SIMULATED' && (
+              <div role="alert" className="flex items-start gap-2 p-4 rounded-2xl border-2 border-warning bg-warning/10 text-warning text-xs font-bold">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>DEMO MODE - no card is charged, no real payment. Do not enter card details.</span>
+              </div>
+            )}
+            {locked && (
+              <div className="p-4 rounded-2xl border border-border bg-surface-muted text-xs text-foreground">
+                Order <strong>#{pending?.orderNumber}</strong> has been created and is awaiting payment. Details are locked
+                so your payment matches your order. To change your order, manage it from{' '}
+                <Link href={`/orders/${pending?.orderNumber}`} className="underline font-semibold">your order page</Link>.
+              </div>
+            )}
+            <fieldset disabled={locked} className="space-y-6 min-w-0 border-0 p-0 m-0">
             {/* Fulfillment Mode Toggle */}
             <div className="bg-surface p-5 rounded-2xl border border-border shadow-2xs space-y-3">
               <h3 className="font-serif font-bold text-sm text-foreground uppercase tracking-wider">
@@ -279,7 +411,7 @@ export default function CheckoutPage() {
                       required
                       value={guestPhone}
                       onChange={(e) => setGuestPhone(e.target.value)}
-                      placeholder="(925) 238-3736"
+                      placeholder="Phone number"
                       className="w-full px-3 py-2 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent"
                     />
                   </div>
@@ -301,49 +433,27 @@ export default function CheckoutPage() {
               />
             </div>
 
-            {/* Stripe Card Payment Simulation */}
-            <div className="bg-surface p-5 rounded-2xl border border-border shadow-2xs space-y-3">
-              <div className="flex justify-between items-center">
-                <h3 className="font-serif font-bold text-sm text-foreground uppercase tracking-wider flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-primary" />
-                  <span>Payment Method (Stripe 256-bit Encrypted)</span>
-                </h3>
-                <span className="text-[10px] text-success font-bold flex items-center gap-1">
-                  <Lock className="w-3 h-3" /> PCI Compliant
-                </span>
-              </div>
+            </fieldset>
 
-              <div className="space-y-3 pt-2">
-                <div>
-                  <label className="block text-[11px] font-bold text-foreground mb-1">Card Number</label>
-                  <input
-                    type="text"
-                    value={cardNumber}
-                    onChange={(e) => setCardNumber(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs bg-surface-muted text-foreground border border-border rounded-xl font-mono focus:outline-none focus:border-accent"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-foreground mb-1">Expiry</label>
-                    <input
-                      type="text"
-                      value={cardExpiry}
-                      onChange={(e) => setCardExpiry(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-xs bg-surface-muted text-foreground border border-border rounded-xl font-mono focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-foreground mb-1">CVC</label>
-                    <input
-                      type="text"
-                      value={cardCvc}
-                      onChange={(e) => setCardCvc(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-xs bg-surface-muted text-foreground border border-border rounded-xl font-mono focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                </div>
-              </div>
+            {/* Payment */}
+            <div className="bg-surface p-5 rounded-2xl border border-border shadow-2xs space-y-3">
+              <h3 className="font-serif font-bold text-sm text-foreground uppercase tracking-wider flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-primary" />
+                <span>Payment</span>
+              </h3>
+              {pending?.mode === 'STRIPE' && pending.clientSecret && stripePromise ? (
+                <Elements key={pending.clientSecret} stripe={stripePromise} options={{ clientSecret: pending.clientSecret }}>
+                  <StripePayForm orderNumber={pending.orderNumber} total={pending.total} />
+                </Elements>
+              ) : payMode === 'SIMULATED' ? (
+                <p className="text-xs text-muted-foreground">
+                  Demo store: placing the order simulates a payment. No card is needed and none is charged.
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                  <Lock className="w-3 h-3" /> Continue to payment to securely enter your card details with Stripe.
+                </p>
+              )}
             </div>
           </div>
 
@@ -375,6 +485,7 @@ export default function CheckoutPage() {
                     <button
                       key={t}
                       type="button"
+                      disabled={locked}
                       onClick={() => setTip(t)}
                       className={`py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer min-h-[38px] ${
                         tip === t
@@ -396,10 +507,12 @@ export default function CheckoutPage() {
                     placeholder="Coupon (MYLAPORE15)"
                     value={couponCode}
                     onChange={(e) => setCouponCode(e.target.value)}
+                    disabled={locked}
                     className="flex-1 px-3 py-1.5 text-xs uppercase bg-surface-muted text-foreground border border-border rounded-lg focus:outline-none focus:border-accent"
                   />
                   <Button
                     type="button"
+                    disabled={locked}
                     onClick={handleApplyCoupon}
                     variant="secondary"
                     size="sm"
@@ -413,6 +526,7 @@ export default function CheckoutPage() {
                     <span>✓ Promo "{appliedCoupon}" active</span>
                     <button
                       type="button"
+                      disabled={locked}
                       onClick={removeCoupon}
                       className="text-[10px] text-muted-foreground hover:text-destructive underline cursor-pointer font-normal"
                     >
@@ -453,17 +567,19 @@ export default function CheckoutPage() {
               </div>
 
               {/* Submit Pay Button */}
-              <Button
-                type="submit"
-                disabled={isSubmitting || loadingQuote}
-                isLoading={isSubmitting}
-                variant="primary"
-                size="lg"
-                className="w-full uppercase tracking-wider font-bold"
-                rightIcon={<ArrowRight className="w-4 h-4" />}
-              >
-                Place Order & Pay (${displayTotal.toFixed(2)})
-              </Button>
+              {!locked && (
+                <Button
+                  type="submit"
+                  disabled={isSubmitting || loadingQuote}
+                  isLoading={isSubmitting}
+                  variant="primary"
+                  size="lg"
+                  className="w-full uppercase tracking-wider font-bold"
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  {payMode === 'SIMULATED' ? `Place Demo Order ($${displayTotal.toFixed(2)})` : 'Continue to payment'}
+                </Button>
+              )}
 
               <div className="text-[10px] text-muted-foreground text-center pt-2">
                 By placing this order you agree to our Terms of Service & Cancellation Policies.

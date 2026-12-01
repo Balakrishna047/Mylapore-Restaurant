@@ -22,6 +22,96 @@ interface ChatMessageListProps {
   onResetChat: () => void;
 }
 
+function renderInlineMarkdown(text: string, isAgent: boolean): React.ReactNode[] {
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const parts = text.split(tokenRegex);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className={`px-1 py-0.5 rounded font-mono text-[11px] ${
+            isAgent ? 'bg-amber-50 text-amber-900 border border-amber-200/70' : 'bg-white/20 text-white'
+          }`}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function FormattedMessageText({ text, isAgent }: { text: string; isAgent: boolean }) {
+  const lines = (text || '').split(/\r?\n/);
+  const elements: React.ReactNode[] = [];
+  let listType: 'ul' | 'ol' | null = null;
+  let listItems: string[] = [];
+
+  const flushList = (keyPrefix: number) => {
+    if (!listType || listItems.length === 0) return;
+    if (listType === 'ul') {
+      elements.push(
+        <ul key={`ul-${keyPrefix}`} className="list-disc pl-4 space-y-1 my-1">
+          {listItems.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item, isAgent)}</li>
+          ))}
+        </ul>
+      );
+    } else {
+      elements.push(
+        <ol key={`ol-${keyPrefix}`} className="list-decimal pl-4 space-y-1 my-1">
+          {listItems.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item, isAgent)}</li>
+          ))}
+        </ol>
+      );
+    }
+    listType = null;
+    listItems = [];
+  };
+
+  lines.forEach((line, idx) => {
+    const bulletMatch = line.match(/^\s*(?:[-*•])\s+(.*)$/);
+    const numMatch = line.match(/^\s*\d+\.\s+(.*)$/);
+
+    if (bulletMatch) {
+      if (listType !== 'ul') flushList(idx);
+      listType = 'ul';
+      listItems.push(bulletMatch[1]);
+      return;
+    }
+
+    if (numMatch) {
+      if (listType !== 'ol') flushList(idx);
+      listType = 'ol';
+      listItems.push(numMatch[1]);
+      return;
+    }
+
+    flushList(idx);
+    if (line.trim() === '') {
+      elements.push(<div key={`sp-${idx}`} className="h-1.5" />);
+    } else {
+      elements.push(
+        <p key={`p-${idx}`} className="leading-relaxed">
+          {renderInlineMarkdown(line, isAgent)}
+        </p>
+      );
+    }
+  });
+
+  flushList(lines.length);
+  return <div className="space-y-0.5 break-words">{elements}</div>;
+}
+
 export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   messages,
   isLoading,
@@ -82,7 +172,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     : 'bg-primary text-white shadow-xs rounded-tr-sm'
                 }`}
               >
-                <div className="whitespace-pre-wrap">{msg.text}</div>
+                <FormattedMessageText text={msg.text} isAgent={isAgent} />
 
                 {/* Render verified Display Blocks */}
                 {msg.displayBlocks && msg.displayBlocks.length > 0 && (
@@ -146,18 +236,18 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             {/* Verification Metadata Pill & Proof Drawer for Testing */}
             <div className="flex flex-col gap-1 mt-1.5 px-10 w-full">
               <div className="flex flex-wrap items-center gap-1.5">
-                {isAgent && (
+                {isAgent && msg.executionMode === 'AGENTFORCE' && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300/80 px-2 py-0.5 rounded-full shadow-2xs">
                     <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                    Salesforce AI Agent ({msg.executionMode || 'AGENTFORCE'})
+                    Answered by Salesforce AI Agent
                   </span>
                 )}
-                {isAgent && msg.turnToken && (
-                  <span className="text-[9px] text-stone-500 font-mono bg-stone-100 px-1.5 py-0.5 rounded border border-stone-200">
-                    token: {msg.turnToken.substring(0, 8)}...
+                {isAgent && msg.executionMode !== 'AGENTFORCE' && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-stone-700 bg-stone-100 border border-stone-300 px-2 py-0.5 rounded-full shadow-2xs">
+                    Answered by menu assistant (no AI)
                   </span>
                 )}
-                {isAgent && (
+                {isAgent && msg.executionMode === 'AGENTFORCE' && msg.agentProof && (
                   <button
                     type="button"
                     onClick={() => toggleProof(msg.id)}
@@ -175,20 +265,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </div>
 
               {/* Expandable Agentforce Proof Card */}
-              {isAgent && openProofIds.has(msg.id) && (
+              {isAgent && msg.executionMode === 'AGENTFORCE' && msg.agentProof && openProofIds.has(msg.id) && (
                 <div className="p-3.5 rounded-xl bg-amber-50/95 border border-amber-300 text-[11px] text-stone-800 space-y-1.5 font-mono shadow-md mt-1.5 max-w-[95%] animate-in fade-in duration-150">
                   <div className="flex items-center justify-between text-amber-900 font-bold border-b border-amber-200/80 pb-1.5">
-                    <span className="flex items-center gap-1">⚡ AGENTFORCE LIVE PROOF</span>
-                    <span className="text-emerald-700 bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 rounded font-sans text-[9px] font-bold">
-                      VERIFIED LIVE
-                    </span>
+                    <span className="flex items-center gap-1">⚡ AGENTFORCE RESPONSE DETAILS</span>
                   </div>
-                  <div><span className="text-stone-500 font-sans">Provider:</span> Salesforce Einstein AI Agent API (v1)</div>
-                  <div><span className="text-stone-500 font-sans">Agent:</span> {msg.agentProof?.agentName || 'Mylapore Menu Agent (v4)'}</div>
-                  <div><span className="text-stone-500 font-sans">Agent ID:</span> <span className="text-primary font-bold">{msg.agentProof?.agentId || '0XxgK000002YIJ7SAO'}</span></div>
-                  <div><span className="text-stone-500 font-sans">Target Org:</span> <span className="text-primary font-bold">{msg.agentProof?.org || 'mylapore-dev (CAN96)'}</span></div>
-                  <div><span className="text-stone-500 font-sans">Security Token:</span> <span className="text-stone-700">{msg.turnToken || 'Verified HMAC-SHA256'}</span></div>
-                  <div><span className="text-stone-500 font-sans">Grounding Source:</span> PostgreSQL (Prisma Grounded Catalog)</div>
+                  <div><span className="text-stone-500 font-sans">Provider:</span> {msg.agentProof.source}</div>
+                  <div><span className="text-stone-500 font-sans">Agent ID:</span> <span className="text-primary font-bold">{msg.agentProof.agentId || 'not configured'}</span></div>
                   <div className="text-[10px] text-stone-600 italic font-sans pt-1 border-t border-amber-200/60">
                     &quot;The AI talks; the backend decides.&quot; — Master Spec v2.7
                   </div>

@@ -1,164 +1,183 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { AgentService } from './agent.service';
+import { PolicyService } from '../policy/policy.service';
 
 describe('Agentforce Action Gateway & Restricted Actions', () => {
   let agentService: AgentService;
   let mockPrisma: any;
   let mockOrdersService: any;
   let mockSupportService: any;
-  let mockOutboxService: any;
+  let store: Map<string, any>;
+  const EMAIL = 'customer@example.com';
+
+  const confirmedOrder = (over: any = {}) => ({
+    id: 'order-101',
+    orderNumber: 'MYL-2026-1001',
+    status: 'CONFIRMED',
+    paymentStatus: 'SUCCEEDED',
+    guestEmail: EMAIL,
+    total: 40.0,
+    updatedAt: new Date(),
+    deliverySlot: 'Today',
+    items: [{ quantity: 2 }],
+    history: [],
+    ...over
+  });
 
   beforeEach(() => {
+    store = new Map();
     mockPrisma = {
       menuItem: {
         findMany: jest.fn().mockResolvedValue([
-          {
-            id: 'item-1',
-            name: 'Potato Kara Kari',
-            description: 'Crispy roasted potato curry',
-            image: '/images/dishes/potato-kara-kari.jpg',
-            basePrice: 8.99,
-            isAvailable: true,
-            dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']),
-            spiceLevel: 'MEDIUM',
-            category: { name: 'Curries' }
-          }
+          { id: 'item-1', name: 'Potato Kara Kari', description: 'Crispy roasted potato curry', image: '/i.jpg', basePrice: 8.99, isAvailable: true, dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']), spiceLevel: 'MEDIUM', category: { name: 'Curries' } },
+          { id: 'item-2', name: 'Potato Masala', description: 'Dairy based', image: '/i2.jpg', basePrice: 7.5, isAvailable: true, dietaryTags: JSON.stringify(['VEGETARIAN']), spiceLevel: 'MILD', category: { name: 'Curries' } }
         ]),
         findUnique: jest.fn().mockResolvedValue({
-          id: 'item-1',
-          name: 'Potato Kara Kari',
-          description: 'Crispy roasted potato curry',
-          image: '/images/dishes/potato-kara-kari.jpg',
-          basePrice: 8.99,
-          isAvailable: true,
-          dietaryTags: JSON.stringify(['VEGETARIAN', 'VEGAN']),
-          spiceLevel: 'MEDIUM',
-          nutritionServing: '1/2 cup (80 g)',
-          reheatingInstructions: 'Reheat in pan for 3 mins',
-          category: { name: 'Curries' },
-          variants: [{ id: 'v-1', name: 'Regular (16 oz)', price: 8.99, servesCount: 1 }]
+          id: 'item-1', name: 'Potato Kara Kari', description: 'x', image: '/i.jpg', basePrice: 8.99, isAvailable: true,
+          dietaryTags: '[]', allergens: '[]', spiceLevel: 'MEDIUM', nutritionServing: '1', reheatingInstructions: 'r',
+          category: { name: 'Curries' }, variants: []
         })
       },
-      order: {
-        findFirst: jest.fn()
-      },
+      order: { findFirst: jest.fn() },
+      policySetting: { findMany: jest.fn().mockResolvedValue([]) },
       idempotencyRecord: {
-        findUnique: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({})
-      },
-      menuCategory: {
-        findMany: jest.fn().mockResolvedValue([
-          {
-            id: 'cat-1',
-            name: 'Breakfast Tiffins',
-            slug: 'breakfast-tiffins',
-            icon: '🥞',
-            description: 'Fresh tiffins',
-            _count: { menuItems: 4 }
-          }
-        ])
-      }
-    };
-
-    mockOrdersService = {
-      cancelOrder: jest.fn().mockResolvedValue({ status: 'CANCELLED' })
-    };
-
-    mockSupportService = {
-      createSupportTicket: jest.fn().mockResolvedValue({
-        id: 'ticket-123',
-        salesforceCaseId: '500_SF_TEST1'
-      })
-    };
-
-    mockOutboxService = {
-      emitEvent: jest.fn().mockResolvedValue(true)
-    };
-
-    agentService = new AgentService(
-      mockPrisma,
-      mockOrdersService,
-      mockSupportService,
-      mockOutboxService
-    );
-  });
-
-  describe('Menu Search Action', () => {
-    it('should filter menu items by dietary tags and return minor integer price', async () => {
-      const result = await agentService.searchMenu({
-        query: 'Potato',
-        dietaryTags: ['VEGAN'],
-        limit: 5
-      });
-
-      expect(result.success).toBe(true);
-      expect(result.items.length).toBe(1);
-      expect(result.items[0].name).toBe('Potato Kara Kari');
-      expect(result.items[0].price.amountMinor).toBe(899);
-      expect(result.items[0].price.currency).toBe('USD');
-      expect(result.correlationId).toBeDefined();
-    });
-  });
-
-  describe('Cancellation Preview & Confirmation', () => {
-    it('should generate a 100% refund preview for CONFIRMED orders', async () => {
-      mockPrisma.order.findFirst.mockResolvedValue({
-        id: 'order-101',
-        orderNumber: 'MYL-2026-1001',
-        status: 'CONFIRMED',
-        total: 40.00
-      });
-
-      const preview = await agentService.previewCancellation('order-101');
-      expect(preview.eligible).toBe(true);
-      expect(preview.refundPercentage).toBe(100);
-      expect(preview.refundAmount).toBe(40.00);
-      expect(preview.previewId).toBeDefined();
-      expect(preview.expiresAt).toBeDefined();
-    });
-
-    it('should submit cancellation successfully with valid previewId', async () => {
-      mockPrisma.order.findFirst.mockResolvedValue({
-        id: 'order-101',
-        orderNumber: 'MYL-2026-1001',
-        status: 'CONFIRMED',
-        total: 40.00
-      });
-
-      const preview = await agentService.previewCancellation('order-101');
-      const submission = await agentService.submitCancellation('order-101', {
-        previewId: preview.previewId,
-        confirmation: true,
-        reasonCode: 'CUSTOMER_SCHEDULE_CONFLICT'
-      });
-
-      expect(submission.success).toBe(true);
-      expect(submission.status).toBe('CANCELLED');
-      expect(mockOrdersService.cancelOrder).toHaveBeenCalledWith('order-101', 'CUSTOMER_SCHEDULE_CONFLICT');
-    });
-
-    it('should reject cancellation submission if confirmation boolean is false', async () => {
-      await expect(
-        agentService.submitCancellation('order-101', {
-          previewId: 'prev-fake',
-          confirmation: false
+        findUnique: jest.fn().mockImplementation(async ({ where }) => store.get(where.key) || null),
+        create: jest.fn().mockImplementation(async ({ data }) => {
+          store.set(data.key, data);
+          return data;
+        }),
+        deleteMany: jest.fn().mockImplementation(async ({ where }) => {
+          store.delete(where.key);
+          return { count: 1 };
         })
-      ).rejects.toThrow('Confirmation boolean must be explicitly true');
+      },
+      menuCategory: { findMany: jest.fn().mockResolvedValue([]) }
+    };
+    mockOrdersService = {
+      cancelOrder: jest.fn().mockResolvedValue({ status: 'CANCELLED', refundOutcome: { accepted: true, status: 'SUCCEEDED', amount: 40 } })
+    };
+    mockSupportService = {
+      createSupportTicket: jest.fn().mockResolvedValue({ id: 'ticket-123', salesforceCaseId: null })
+    };
+    agentService = new AgentService(mockPrisma, mockOrdersService, mockSupportService, { emitEvent: jest.fn() } as any, new PolicyService(mockPrisma));
+  });
+
+  describe('Menu', () => {
+    it('filters by dietary tag BEFORE applying the limit and returns minor-unit prices', async () => {
+      const result = await agentService.searchMenu({ query: 'Potato', dietaryTags: ['vegan'], limit: 1 });
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0].name).toBe('Potato Kara Kari');
+      expect(result.items[0].price).toEqual({ amountMinor: 899, currency: 'USD' });
+    });
+
+    it('item details say "not reviewed" for an empty allergen list, never "allergen-free"', async () => {
+      const d: any = await agentService.getMenuItemDetails('item-1');
+      expect(d.allergensReviewed).toBe(false);
+      expect(d.allergenNotice).toMatch(/not been reviewed/i);
+      expect(d.allergenNotice).toMatch(/do not treat it as allergen-free/i);
+      expect(d.allergens).toEqual([]);
     });
   });
 
-  describe('Agentforce Support Case Escalation', () => {
-    it('should route support case to Service Cloud adapter', async () => {
-      const res = await agentService.createSupportCase({
-        orderId: 'order-101',
-        category: 'MISSING_ITEM',
-        summary: 'Customer reports Rasam was missing from the package.',
-        customerEmail: 'customer@example.com',
-        customerName: 'Ananya S.'
-      });
+  describe('Order actions are scoped to the customer email', () => {
+    it('requires an email, and 404s on a mismatch (status)', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder());
+      await expect(agentService.getOrderStatus('MYL-2026-1001')).rejects.toThrow(BadRequestException);
+      await expect(agentService.getOrderStatus('MYL-2026-1001', 'not-an-email')).rejects.toThrow(BadRequestException);
+      await expect(agentService.getOrderStatus('MYL-2026-1001', 'other@example.com')).rejects.toThrow(NotFoundException);
+      const ok = await agentService.getOrderStatus('MYL-2026-1001', ' Customer@Example.com ');
+      expect(ok.orderNumber).toBe('MYL-2026-1001');
+      expect(ok.itemCount).toBe(2);
+    });
 
-      expect(res.success).toBe(true);
-      expect(res.caseNumber).toBe('500_SF_TEST1');
-      expect(mockSupportService.createSupportTicket).toHaveBeenCalled();
+    it('a missing order is indistinguishable from a mismatch', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(null);
+      await expect(agentService.getOrderStatus('nope', EMAIL)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('Cancellation preview & confirmation', () => {
+    it('previews 100% for CONFIRMED, stored in the database', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder());
+      const p = await agentService.previewCancellation('order-101', EMAIL);
+      expect(p).toMatchObject({ eligible: true, refundPercentage: 100, refundAmount: 40 });
+      expect(store.has(`agent-cancel-preview:${p.previewId}`)).toBe(true);
+    });
+
+    it('previews no refund when nothing was paid', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder({ status: 'PENDING_PAYMENT', paymentStatus: 'REQUIRES_PAYMENT_METHOD' }));
+      const p = await agentService.previewCancellation('order-101', EMAIL);
+      expect(p.refundAmount).toBe(0);
+      expect(p.explanation).toMatch(/nothing to refund/);
+    });
+
+    it('is ineligible once preparation started', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder({ status: 'PREPARING' }));
+      const p = await agentService.previewCancellation('order-101', EMAIL);
+      expect(p.eligible).toBe(false);
+    });
+
+    it('cancels with a valid preview and reports the refund only because it was accepted', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder());
+      const p = await agentService.previewCancellation('order-101', EMAIL);
+      const res: any = await agentService.submitCancellation('order-101', { previewId: p.previewId, confirmation: true, reasonCode: 'CONFLICT', customerEmail: EMAIL });
+      expect(mockOrdersService.cancelOrder).toHaveBeenCalledWith('order-101', 'CONFLICT', { createdBy: 'AGENTFORCE' });
+      expect(res).toMatchObject({ success: true, status: 'CANCELLED', refundStatus: 'REFUNDED', refundAmount: 40 });
+      // replay with the same preview is idempotent and does not cancel twice
+      await agentService.submitCancellation('order-101', { previewId: p.previewId, confirmation: true, customerEmail: EMAIL });
+      expect(mockOrdersService.cancelOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not claim a refund when the payment provider did not accept it', async () => {
+      mockOrdersService.cancelOrder.mockResolvedValue({ refundOutcome: { accepted: false, status: 'FAILED', amount: 40 } });
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder());
+      const p = await agentService.previewCancellation('order-101', EMAIL);
+      const res: any = await agentService.submitCancellation('order-101', { previewId: p.previewId, confirmation: true, customerEmail: EMAIL });
+      expect(res.refundStatus).toBe('REFUND_PENDING');
+      expect(res.refundAmount).toBe(0);
+      expect(res.message).toMatch(/no refund has been issued/i);
+    });
+
+    it('rejects a wrong email, a missing confirmation, and a preview for another order', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder());
+      const p = await agentService.previewCancellation('order-101', EMAIL);
+      await expect(agentService.submitCancellation('order-101', { previewId: p.previewId, confirmation: true, customerEmail: 'x@y.com' })).rejects.toThrow(NotFoundException);
+      await expect(agentService.submitCancellation('order-101', { previewId: p.previewId, confirmation: false, customerEmail: EMAIL })).rejects.toThrow('Confirmation boolean must be explicitly true');
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder({ id: 'order-202', orderNumber: 'MYL-2026-1002' }));
+      await expect(agentService.submitCancellation('order-202', { previewId: p.previewId, confirmation: true, customerEmail: EMAIL })).rejects.toThrow(/expired or is invalid/);
+      expect(mockOrdersService.cancelOrder).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Support cases', () => {
+    const valid = { category: 'MISSING_ITEM', summary: 'Rasam was missing from the package.', customerEmail: EMAIL, customerName: 'Ananya S.' };
+
+    it('validates input', async () => {
+      await expect(agentService.createSupportCase({ ...valid, summary: 'short' })).rejects.toThrow(BadRequestException);
+      await expect(agentService.createSupportCase({ ...valid, category: '' })).rejects.toThrow(BadRequestException);
+      await expect(agentService.createSupportCase({ ...valid, category: '<b>x</b>' })).rejects.toThrow(BadRequestException);
+      await expect(agentService.createSupportCase({ ...valid, customerEmail: undefined })).rejects.toThrow(BadRequestException);
+      await expect(agentService.createSupportCase({ ...valid, preferredContactChannel: 'FAX' })).rejects.toThrow(BadRequestException);
+      expect(mockSupportService.createSupportTicket).not.toHaveBeenCalled();
+    });
+
+    it('never fabricates a case number and does not default the customer email', async () => {
+      const res = await agentService.createSupportCase(valid);
+      expect(res.caseNumber).toBeNull();
+      expect(res.syncedToServiceCloud).toBe(false);
+      expect(res.ticketReference).toBe('ticket-123');
+      expect(mockSupportService.createSupportTicket).toHaveBeenCalledWith(expect.objectContaining({ customerEmail: EMAIL }));
+    });
+
+    it('passes through a real Service Cloud id only when one exists', async () => {
+      mockSupportService.createSupportTicket.mockResolvedValue({ id: 't2', salesforceCaseId: '500REAL' });
+      const res = await agentService.createSupportCase(valid);
+      expect(res).toMatchObject({ caseNumber: '500REAL', syncedToServiceCloud: true });
+    });
+
+    it('only links an order that belongs to the same email', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder({ guestEmail: 'someone-else@example.com' }));
+      await expect(agentService.createSupportCase({ ...valid, orderId: 'order-101' })).rejects.toThrow(NotFoundException);
     });
   });
 });

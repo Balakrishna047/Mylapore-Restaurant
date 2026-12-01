@@ -1,11 +1,13 @@
 'use client';
 
+import { useRestaurantInfo } from '@/hooks/useRestaurantInfo';
 import React, { useState } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { MessageSquare, Phone, Mail, HelpCircle, Send, Check } from 'lucide-react';
 
 export default function SupportPage() {
+  const info = useRestaurantInfo();
   const { user } = useAuth();
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -52,14 +54,14 @@ export default function SupportPage() {
           <div className="bg-white p-5 rounded-2xl border border-[#E7DFD5] shadow-xs text-center space-y-2">
             <Phone className="w-5 h-5 text-[#D95338] mx-auto" />
             <h4 className="font-bold text-xs text-[#1C1917]">Call Our Kitchen</h4>
-            <p className="text-xs font-semibold text-[#57534E]">(925) 238-3736</p>
+            <p className="text-xs font-semibold text-[#57534E]">{info.phone || 'Unavailable'}</p>
             <span className="text-[10px] text-[#A8A29E]">11:00 AM - 10:00 PM PST</span>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-[#E7DFD5] shadow-xs text-center space-y-2">
             <Mail className="w-5 h-5 text-[#C8851A] mx-auto" />
             <h4 className="font-bold text-xs text-[#1C1917]">Email Support</h4>
-            <p className="text-xs font-semibold text-[#57534E]">support@mylaporeexpress.com</p>
+            <p className="text-xs font-semibold text-[#57534E]">{info.email || 'Unavailable'}</p>
             <span className="text-[10px] text-[#A8A29E]">Response within 2 hours</span>
           </div>
 

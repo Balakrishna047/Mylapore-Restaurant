@@ -143,17 +143,17 @@ export const MenuItemDetailModal: React.FC<MenuItemDetailModalProps> = ({ item, 
           )}
 
           {/* Allergens Warning */}
-          {item.allergens && item.allergens.length > 0 ? (
+          {item.allergens && item.allergens.length > 0 && item.allergensReviewed !== false ? (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
               <div className="text-xs text-amber-900">
                 <strong className="font-bold">Allergen Notice:</strong> Contains{' '}
-                {item.allergens.join(', ')}. Prepared in an authentic South Indian kitchen with sesame, dairy, and mustard.
+                {item.allergens.join(', ')}. Please ask the kitchen if you have a severe allergy.
               </div>
             </div>
           ) : (
-            <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
-              ✓ No common allergens declared for this dish.
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900">
+              Allergen information not yet reviewed - please ask the kitchen before ordering
             </div>
           )}
 

@@ -1,26 +1,48 @@
-import { Controller, Post, Body, Headers, HttpCode } from '@nestjs/common';
+import { Controller, Get, Post, Body, Headers, HttpCode, Req, ForbiddenException, BadRequestException } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
+import { StripeAdapter } from './stripe.adapter';
 
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly paymentsService: PaymentsService) {}
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly stripeAdapter: StripeAdapter
+  ) {}
+
+  @Get('config')
+  @ApiOperation({ summary: 'Public payment configuration: mode and Stripe publishable key' })
+  getConfig() {
+    return this.paymentsService.getPublicConfig();
+  }
 
   @Post('stripe-webhook')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Stripe webhook listener with cryptographic signature verification' })
+  @ApiOperation({ summary: 'Stripe webhook listener; verifies the signature over the raw request body' })
   async handleWebhook(
-    @Body() body: any,
-    @Headers('stripe-signature') signature: string
+    @Req() req: RawBodyRequest<any>,
+    @Headers('stripe-signature') signature?: string
   ) {
-    return this.paymentsService.handleWebhook(body, signature || 'mock_sig');
+    return this.paymentsService.handleWebhook(req.rawBody, signature);
   }
 
+  /**
+   * Demo-only confirmation. Allowed ONLY while Stripe is not configured (simulated mode, no money moves)
+   * and ONLY for simulated pi_sim_* intents. Once a real Stripe key is set, orders become paid solely
+   * through a verified Stripe webhook.
+   */
   @Post('test-confirm')
-  @ApiOperation({ summary: 'Dev endpoint to simulate successful payment confirmation' })
+  @ApiOperation({ summary: 'Demo mode only: confirm a simulated (pi_sim_*) payment' })
   async testConfirm(@Body('paymentIntentId') paymentIntentId: string) {
+    if (!this.stripeAdapter.isSimulated()) {
+      throw new ForbiddenException('Simulated payment confirmation is disabled when Stripe is configured.');
+    }
+    if (typeof paymentIntentId !== 'string' || !/^pi_sim_[0-9]+_[0-9]+$/.test(paymentIntentId)) {
+      throw new BadRequestException('Only simulated payment intents can be confirmed in demo mode.');
+    }
     await this.paymentsService.confirmOrderPayment(paymentIntentId);
-    return { success: true, message: 'Simulated payment confirmation executed' };
+    return { success: true, simulated: true, message: 'Demo payment confirmed (no real charge was made).' };
   }
 }

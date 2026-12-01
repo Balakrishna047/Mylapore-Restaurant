@@ -1,9 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { PolicyService } from '../policy/policy.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class AdminService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private policyService: PolicyService) {}
 
   async getDashboardMetrics() {
     const orders = await this.prisma.order.findMany({
@@ -61,7 +62,7 @@ export class AdminService {
     };
   }
 
-  async toggleDishStock(itemId: string) {
+  async toggleDishStock(actorId: string | undefined, itemId: string) {
     const item = await this.prisma.menuItem.findUnique({ where: { id: itemId } });
     if (!item) throw new NotFoundException('Dish not found');
 
@@ -72,6 +73,7 @@ export class AdminService {
 
     await this.prisma.auditLog.create({
       data: {
+        userId: actorId || null,
         action: updated.isAvailable ? 'RESTOCKED_ITEM' : '86_ITEM_OUT_OF_STOCK',
         entity: 'MenuItem',
         entityId: item.id,
@@ -82,7 +84,7 @@ export class AdminService {
     return updated;
   }
 
-  async createMenuItem(data: {
+  async createMenuItem(actorId: string | undefined, data: {
     name: string;
     description: string;
     categoryId: string;
@@ -97,7 +99,11 @@ export class AdminService {
     reheatingInstructions?: string;
   }) {
     if (!data.name || !data.categoryId || data.basePrice === undefined || !data.image) {
-      throw new Error('Name, categoryId, basePrice, and image are required');
+      throw new BadRequestException('Name, categoryId, basePrice, and image are required');
+    }
+    const price = Number(data.basePrice);
+    if (!Number.isFinite(price) || price <= 0 || price > 10000) {
+      throw new BadRequestException('basePrice must be a positive number');
     }
 
     let slug = data.name
@@ -135,7 +141,7 @@ export class AdminService {
         name: data.name,
         description: data.description || `${data.name} prepared freshly with authentic South Indian ingredients.`,
         categoryId: data.categoryId,
-        basePrice: parseFloat(data.basePrice as any),
+        basePrice: price,
         image: data.image,
         spiceLevel: (data.spiceLevel || 'MEDIUM').toUpperCase(),
         dietaryTags,
@@ -144,9 +150,10 @@ export class AdminService {
         isBlastChilled: data.isBlastChilled ?? true,
         nutritionServing: data.nutritionServing || '1 serving',
         reheatingInstructions: data.reheatingInstructions || 'Refrigerate at <=40°F (4°C). Reheat thoroughly before consuming.',
-        orderCountBadge: '100+ ordered',
-        rating: 5.0,
-        reviewCount: 15,
+        // No rating / review count / order badge: those are only ever shown when backed by real records.
+        rating: null,
+        reviewCount: 0,
+        orderCountBadge: null,
         isAvailable: true
       },
       include: { category: true }
@@ -154,6 +161,7 @@ export class AdminService {
 
     await this.prisma.auditLog.create({
       data: {
+        userId: actorId || null,
         action: 'CREATED_MENU_ITEM',
         entity: 'MenuItem',
         entityId: created.id,
@@ -165,6 +173,7 @@ export class AdminService {
   }
 
   async updateMenuItem(
+    actorId: string | undefined,
     itemId: string,
     data: {
       name?: string;
@@ -189,7 +198,11 @@ export class AdminService {
     if (data.name !== undefined) updateData.name = data.name;
     if (data.description !== undefined) updateData.description = data.description;
     if (data.categoryId !== undefined) updateData.categoryId = data.categoryId;
-    if (data.basePrice !== undefined) updateData.basePrice = parseFloat(data.basePrice as any);
+    if (data.basePrice !== undefined) {
+      const price = Number(data.basePrice);
+      if (!Number.isFinite(price) || price <= 0 || price > 10000) throw new BadRequestException('basePrice must be a positive number');
+      updateData.basePrice = price;
+    }
     if (data.image !== undefined) updateData.image = data.image;
     if (data.spiceLevel !== undefined) updateData.spiceLevel = data.spiceLevel.toUpperCase();
     if (data.isBlastChilled !== undefined) updateData.isBlastChilled = data.isBlastChilled;
@@ -221,6 +234,7 @@ export class AdminService {
 
     await this.prisma.auditLog.create({
       data: {
+        userId: actorId || null,
         action: 'UPDATED_MENU_ITEM',
         entity: 'MenuItem',
         entityId: item.id,
@@ -236,7 +250,7 @@ export class AdminService {
     return updated;
   }
 
-  async deleteMenuItem(itemId: string) {
+  async deleteMenuItem(actorId: string | undefined, itemId: string) {
     const item = await this.prisma.menuItem.findUnique({ where: { id: itemId } });
     if (!item) throw new NotFoundException('Dish not found');
 
@@ -249,6 +263,7 @@ export class AdminService {
       });
       await this.prisma.auditLog.create({
         data: {
+          userId: actorId || null,
           action: 'ARCHIVED_MENU_ITEM',
           entity: 'MenuItem',
           entityId: itemId,
@@ -261,6 +276,7 @@ export class AdminService {
     await this.prisma.menuItem.delete({ where: { id: itemId } });
     await this.prisma.auditLog.create({
       data: {
+        userId: actorId || null,
         action: 'DELETED_MENU_ITEM',
         entity: 'MenuItem',
         entityId: itemId,
@@ -269,6 +285,59 @@ export class AdminService {
     });
 
     return { success: true, action: 'DELETED', message: 'Dish deleted successfully from menu.' };
+  }
+
+  private slugify(name: string) {
+    return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+  }
+
+  async createCategory(actorId: string | undefined, data: { name: string; icon: string; description?: string; displayOrder?: number; slug?: string }) {
+    if (!data?.name || !data?.icon) throw new BadRequestException('name and icon are required');
+    const created = await this.prisma.menuCategory.create({
+      data: {
+        name: data.name.trim(),
+        slug: this.slugify(data.slug || data.name),
+        icon: data.icon,
+        description: data.description || null,
+        displayOrder: Number.isFinite(Number(data.displayOrder)) ? Number(data.displayOrder) : 0
+      }
+    });
+    await this.prisma.auditLog.create({ data: { userId: actorId || null, action: 'CREATED_MENU_CATEGORY', entity: 'MenuCategory', entityId: created.id, payload: JSON.stringify({ name: created.name }) } });
+    return created;
+  }
+
+  async updateCategory(actorId: string | undefined, id: string, data: { name?: string; icon?: string; description?: string; displayOrder?: number }) {
+    const existing = await this.prisma.menuCategory.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Category not found');
+    const upd: any = {};
+    if (data.name !== undefined) upd.name = data.name.trim();
+    if (data.icon !== undefined) upd.icon = data.icon;
+    if (data.description !== undefined) upd.description = data.description;
+    if (data.displayOrder !== undefined) upd.displayOrder = Number(data.displayOrder) || 0;
+    const updated = await this.prisma.menuCategory.update({ where: { id }, data: upd });
+    await this.prisma.auditLog.create({ data: { userId: actorId || null, action: 'UPDATED_MENU_CATEGORY', entity: 'MenuCategory', entityId: id, payload: JSON.stringify({ updatedFields: Object.keys(upd) }) } });
+    return updated;
+  }
+
+  async listPolicies() {
+    return this.policyService.listAll();
+  }
+
+  async setPolicy(actorId: string | undefined, key: string, value: string) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 2000) {
+      throw new BadRequestException('value must be a non-empty string up to 2000 characters');
+    }
+    if (key.startsWith('refund.percent.')) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0 || n > 100) throw new BadRequestException('Refund percentage must be between 0 and 100');
+    }
+    try {
+      const row = await this.policyService.set(key, value.trim(), actorId);
+      await this.prisma.auditLog.create({ data: { userId: actorId || null, action: 'UPDATED_POLICY', entity: 'PolicySetting', entityId: key, payload: JSON.stringify({ key }) } });
+      return row;
+    } catch (e: any) {
+      throw new BadRequestException(e.message);
+    }
   }
 
   async getAuditLogs() {

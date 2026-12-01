@@ -68,33 +68,6 @@ export class AuthService {
     return { user: profile, token };
   }
 
-  async createAgentSessionToken(params: {
-    userId?: string;
-    guestEmail?: string;
-    guestName?: string;
-    scopes?: string[];
-  }) {
-    const sessionId = `sess_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-    const payload = {
-      sub: params.userId || `guest_${Math.random().toString(36).substring(2, 8)}`,
-      sessionId,
-      aud: 'mylapore-agentforce-gateway',
-      iss: 'mylapore-express-api',
-      email: params.guestEmail || (params.userId ? (await this.prisma.user.findUnique({ where: { id: params.userId } }))?.email : 'guest@mylaporeexpress.com'),
-      name: params.guestName || 'Mylapore Customer',
-      scopes: params.scopes || ['agent:menu:search', 'agent:order:status', 'agent:support:create'],
-      role: 'AGENT_SESSION'
-    };
-
-    const token = this.jwtService.sign(payload, { expiresIn: '2h' });
-    return {
-      sessionToken: token,
-      sessionId,
-      expiresIn: 7200,
-      scopes: payload.scopes
-    };
-  }
-
   async getProfile(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },

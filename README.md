@@ -5,8 +5,6 @@
 [![Next.js](https://img.shields.io/badge/Next.js-v14.2-black.svg)](https://nextjs.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue.svg)](https://www.postgresql.org/)
 [![Prisma](https://img.shields.io/badge/Prisma-v5.22-teal.svg)](https://www.prisma.io/)
-[![Playwright](https://img.shields.io/badge/Playwright-9%2F9%20Passed-brightgreen.svg)](https://playwright.dev/)
-[![Jest](https://img.shields.io/badge/Jest-13%2F13%20Passed-brightgreen.svg)](https://jestjs.io/)
 
 An authentic South Indian culinary commerce and restaurant operations platform delivering blast-chilled, preservative-free traditional delicacies (Potato Kara Kari, Murungai Keerai Kootu, Puliyodarai, Vathal Kuzhambu, Bisi Bele Bath, stone-ground Idly Batter, Filter Coffee, etc.) with real-time order tracking, milestone-gated cancellation/refund policies, kitchen display systems (KDS), geolocation delivery zones, and customer support.
 
@@ -49,7 +47,7 @@ Mylapore/
 │
 ├── infrastructure/                    # Production Dockerfiles & Cloud manifests
 ├── render.yaml                        # Render Cloud Monorepo Deployment Blueprint
-└── docker-compose.yml                 # Local PostgreSQL & Redis container stack
+└── docker-compose.yml                 # Local PostgreSQL container
 ```
 
 > **Note on Salesforce CRM**: The Salesforce Service Cloud metadata, custom objects, and Agentforce DX project are maintained in a dedicated companion repository (`Mylapore-Salesforce`).
@@ -64,12 +62,12 @@ PENDING_PAYMENT ──> PAID ──> CONFIRMED ──> ACCEPTED ──> PREPARIN
        └──> CANCELLED <───────────┴────────────┘
 ```
 
-- **Rescheduling**: Free up to 2 hours before scheduled slot if status is `CONFIRMED` or `ACCEPTED`.
-- **Cancellation & Refunds**:
-  - `CONFIRMED`: 100% full refund before cooking.
-  - `ACCEPTED`: 50% refund during kitchen queue acceptance.
-  - `PREPARING` or later: 0% refund (perishability safety threshold).
-- **Kitchen Acceptance SLA**: Automatic timeout after 15 minutes of non-acceptance with 100% refund.
+- **Payment**: an order becomes `CONFIRMED` only when Stripe's signed `payment_intent.succeeded` webhook arrives (amount and currency are checked against the order). The browser never marks anything paid.
+- **Rescheduling**: allowed while the order is `PENDING_PAYMENT`, `PAID`, `CONFIRMED` or `ACCEPTED` (no 2-hour rule is enforced in code).
+- **Cancellation & Refunds** (percentages are the defaults of the `refund.percent.*` policy settings, editable by an admin):
+  - up to `CONFIRMED`: 100% refund; `ACCEPTED`: 50%; `PREPARING` or later: cancellation refused.
+  - A refund is only reported as done when Stripe accepted it. A refused/failed refund is recorded as `FAILED`, the order shows `paymentStatus = REFUND_PENDING`, and the periodic sweep retries it.
+- **Kitchen Acceptance SLA**: orders still `CONFIRMED` after 15 minutes are auto-cancelled with a full refund (an in-process timer, checked every 60 seconds, safe to run on several instances because status changes are atomic).
 
 ---
 
@@ -79,11 +77,12 @@ PENDING_PAYMENT ──> PAID ──> CONFIRMED ──> ACCEPTED ──> PREPARIN
 # 1. Install dependencies
 pnpm install
 
-# 2. Setup SQLite/Postgres DB & Seed 46 Authentic Dishes
+# 2. Create the PostgreSQL schema (versioned migrations) and load DEVELOPMENT sample data
+#    Needs DATABASE_URL in apps/api/.env. The dev seed deletes users/orders/coupons and refuses to run in production.
 cd apps/api
-npx prisma generate
-npx prisma db push
-pnpm prisma:seed
+npx prisma generate --schema=./prisma/schema.postgresql.prisma
+npx prisma migrate deploy --schema=./prisma/schema.postgresql.prisma
+pnpm build && node dist/prisma/seed.js
 cd ../..
 
 # 3. Start NestJS Backend API (Port 4000)
@@ -100,18 +99,16 @@ pnpm --filter @mylapore/web start
 
 ## 4. Automated Test Suites
 
-### Backend Jest Unit Tests (Pricing, State Machine, Refunds, Agent Gateway)
 ```powershell
-pnpm --filter @mylapore/api test
+pnpm --filter @mylapore/api test        # unit tests (jest) + API e2e tests (supertest), no database needed
+pnpm --filter @mylapore/api test:unit   # unit only
+pnpm --filter @mylapore/api test:e2e    # e2e only
 ```
-*Result: 13/13 tests passed.*
 
-### Frontend Playwright End-to-End Suite
-```powershell
-cd apps/web
-npx playwright test
-```
-*Result: 9/9 e2e journeys passed.*
+- Unit tests exercise the real `OrdersService`, `PaymentsService`, `AgentService`, `ChatService` and the security guards.
+- e2e tests boot the real `AppModule` against an in-memory database (`apps/api/test/support/fake-prisma.ts`) and cover order access, checkout -> Stripe webhook -> paid, refunds, `/agent/*` auth and ownership, the CORS allowlist, cart/chat isolation and admin guards. Stripe network calls are stubbed; webhook signatures are real. The in-memory database is not PostgreSQL: it does not prove migrations or SQL behaviour.
+- Test environment variables for Salesforce/Stripe/database are blanked (`test/support/isolate-env.ts`) so tests can never reach a real service with credentials from your `.env`.
+- Frontend Playwright specs exist under `apps/web` but are not part of this command and their current status has not been verified.
 
 ---
 
@@ -130,3 +127,17 @@ This monorepo includes a complete `render.yaml` blueprint:
 - **REST API:** [https://mylapore-express-api.onrender.com/api/v1](https://mylapore-express-api.onrender.com/api/v1)
 - **OpenAPI Swagger UI:** [https://mylapore-express-api.onrender.com/api/docs](https://mylapore-express-api.onrender.com/api/docs)
 - **OpenAPI Schema for Salesforce External Services:** [https://mylapore-express-api.onrender.com/api/docs-json](https://mylapore-express-api.onrender.com/api/docs-json)
+
+---
+
+## 6. Configuration & Operations (what the code actually needs)
+
+Required in production (the API fails closed when they are missing): `DATABASE_URL`, `JWT_SECRET`, `ORDER_ACCESS_SECRET` (or JWT_SECRET; guest order tokens expire after `ORDER_ACCESS_TTL_DAYS`, default 30), `CHAT_HMAC_SECRET`, `CORS_ORIGINS`, and `AGENTFORCE_API_KEY` / `X_GATEWAY_AUTH` (16+ chars) for `/agent/*`.
+
+Payments: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PUBLISHABLE_KEY` (returned by `GET /payments/config` for Stripe Elements). With no Stripe key the app runs a clearly-labelled **demo checkout** (no money moves); in production that needs `PAYMENTS_DEMO_MODE=true`, otherwise checkout is refused. Point the Stripe webhook at `/api/v1/payments/stripe-webhook` and subscribe to `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `refund.created`, `refund.updated`, `charge.refund.updated` and `charge.refunded`. A refund Stripe returns as `pending` stays `REFUND_PENDING` until `refund.updated` settles it; a refund Stripe later fails is marked `DECLINED` for staff and never resubmitted automatically.
+
+Salesforce (optional): `SALESFORCE_ENABLED=true`, `SALESFORCE_INSTANCE_URL`, `SALESFORCE_CLIENT_ID`, `SALESFORCE_CLIENT_SECRET`, `SALESFORCE_AGENT_ID`, `SALESFORCE_WEBHOOK_SECRET`. Nothing talks to Salesforce unless `SALESFORCE_ENABLED` is exactly `true`. `AGENT_TURN_TOKEN_MODE` (`optional` default | `writes` | `required`) controls whether `/agent/*` demands the `x-turn-token` header carrying the chat turn's `turn_token`. A presented token is always checked; switch to `writes` only after the Salesforce actions forward it, or the Concierge's cancellation and support actions will be refused.
+
+Database: schema changes ship as migrations in `apps/api/prisma/migrations` and are applied by `prisma migrate deploy` (never `db push`). A database originally created by `db push` must be baselined once: `pnpm --filter @mylapore/api prisma:migrate:baseline:pg`.
+
+Menu & policies: production data is imported once with `pnpm db:import-menu -- --dry-run` then `--yes` (source: `apps/api/data/menu.catalog.json`), and afterwards managed through the admin API (`/admin/menu/*`, `/admin/policies/*`). Refund percentages, delivery, freshness, reheating and catering answers shown by chat come from the `PolicySetting` table; a missing value makes chat say it has no information instead of inventing one. An empty allergen list means **not reviewed**, never allergen-free.

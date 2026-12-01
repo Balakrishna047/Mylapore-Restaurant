@@ -185,7 +185,7 @@
         <developerName>EndUserLanguage</developerName>
         <label>End User Language</label>
     </contextVariables>
-    <description>South Indian culinary concierge for menu discovery, food ordering, blast-chilled freshness education, and order support.</description>
+    <description>South Indian culinary concierge for menu discovery and blast-chilled freshness education. Orders are placed on the website checkout; the agent must not claim an order was placed, paid or will be delivered.</description>
     <label>Mylapore Customer Concierge</label>
     <logPrivateConversationData>false</logPrivateConversationData>
     <richContentEnabled>true</richContentEnabled>
