@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AgentService } from './agent.service';
 import { PolicyService } from '../policy/policy.service';
 
@@ -178,6 +178,74 @@ describe('Agentforce Action Gateway & Restricted Actions', () => {
     it('only links an order that belongs to the same email', async () => {
       mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder({ guestEmail: 'someone-else@example.com' }));
       await expect(agentService.createSupportCase({ ...valid, orderId: 'order-101' })).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('Turn-bound Cart and Authenticated Order Lifecycle (v15)', () => {
+    const authTurn = {
+      turnId: 'turn-1',
+      sessionId: 'sess-1',
+      userId: 'user-1',
+      customerEmail: EMAIL,
+      customerName: 'Ananya',
+      cartToken: null
+    };
+    const guestTurn = {
+      turnId: 'turn-2',
+      sessionId: 'sess-2',
+      userId: null,
+      customerEmail: null,
+      customerName: null,
+      cartToken: 'guest_00000000-0000-0000-0000-000000000000'
+    };
+
+    it('adds menu items to cart and returns updated subtotal and /checkout URL', async () => {
+      mockPrisma.menuItem.findFirst = jest.fn().mockResolvedValue({
+        id: 'item-lassi',
+        name: 'Mango Lassi',
+        basePrice: 6.49,
+        isAvailable: true
+      });
+      const cartMock: any = {
+        addItem: jest.fn().mockResolvedValue({
+          itemCount: 2,
+          subtotal: 12.98,
+          items: [{ id: 'ci-1', menuItemId: 'item-lassi', name: 'Mango Lassi', quantity: 2, unitPrice: 6.49, lineTotal: 12.98 }]
+        })
+      };
+      const svc = new AgentService(mockPrisma, mockOrdersService, mockSupportService, { emitEvent: jest.fn() } as any, new PolicyService(mockPrisma), cartMock);
+      const res = await svc.addItemToCart(authTurn, { itemName: 'Mango Lassi', quantity: 2 });
+
+      expect(res.success).toBe(true);
+      expect(res.itemCount).toBe(2);
+      expect(res.subtotal).toBe(12.98);
+      expect(res.checkoutUrl).toBe('/checkout');
+      expect(cartMock.addItem).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-1', menuItemId: 'item-lassi', quantity: 2 }));
+    });
+
+    it('fails closed on active orders, reschedule, and cancel when guest or missing turn token', async () => {
+      await expect(agentService.getActiveOrdersForTurn(undefined)).rejects.toThrow(UnauthorizedException);
+      await expect(agentService.getActiveOrdersForTurn(guestTurn)).rejects.toThrow(UnauthorizedException);
+      await expect(agentService.rescheduleOrderForTurn(guestTurn, 'MYL-2026-1001', { newDeliverySlot: 'Tomorrow 6 PM' })).rejects.toThrow(UnauthorizedException);
+      await expect(agentService.cancelOrderForTurn(guestTurn, 'MYL-2026-1001', { confirmation: true })).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('lists active orders, reschedules, and enforces confirmation + policy tiers on cancel for authenticated users', async () => {
+      mockPrisma.order.findMany = jest.fn().mockResolvedValue([
+        confirmedOrder({ userId: 'user-1', status: 'CONFIRMED', items: [{ name: 'Mango Lassi', quantity: 2, unitPrice: 6.49 }] })
+      ]);
+      const active = await agentService.getActiveOrdersForTurn(authTurn);
+      expect(active.orders).toHaveLength(1);
+      expect(active.orders[0]).toMatchObject({ orderNumber: 'MYL-2026-1001', status: 'CONFIRMED', refundPercentage: 100, canCancel: true });
+
+      mockOrdersService.rescheduleOrder = jest.fn().mockResolvedValue({ id: 'order-101', orderNumber: 'MYL-2026-1001', status: 'CONFIRMED', deliverySlot: 'Tomorrow 5 PM' });
+      mockPrisma.order.findFirst.mockResolvedValue(confirmedOrder({ userId: 'user-1' }));
+      const resched = await agentService.rescheduleOrderForTurn(authTurn, 'MYL-2026-1001', { newDeliverySlot: 'Tomorrow 5 PM' });
+      expect(resched.deliverySlot).toBe('Tomorrow 5 PM');
+
+      await expect(agentService.cancelOrderForTurn(authTurn, 'MYL-2026-1001', { confirmation: false })).rejects.toThrow(BadRequestException);
+      const cancelled = await agentService.cancelOrderForTurn(authTurn, 'MYL-2026-1001', { confirmation: true });
+      expect(cancelled).toMatchObject({ success: true, orderNumber: 'MYL-2026-1001', status: 'CANCELLED', refundPercentage: 100, refundAmount: 40 });
     });
   });
 });

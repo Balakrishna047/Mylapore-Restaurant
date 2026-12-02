@@ -14,7 +14,7 @@ const DEFAULTS: Record<string, () => Row> = {
   user: () => ({ role: 'CUSTOMER', phone: null }),
   cart: () => ({ userId: null, sessionToken: null }),
   cartItem: () => ({ quantity: 1, variantId: null, spiceLevel: null, specialInstructions: null }),
-  chatSession: () => ({ status: 'ACTIVE', outletId: 'outlet-mylapore-001', lockedUntil: null, agentSessionId: null, agentSequence: 0, agentSessionStartedAt: null }),
+  chatSession: () => ({ status: 'ACTIVE', outletId: 'outlet-mylapore-001', userId: null, cartToken: null, lockedUntil: null, agentSessionId: null, agentSequence: 0, agentSessionStartedAt: null }),
   chatTurn: () => ({ status: 'COMPLETED', agentText: null }),
   chatDisplayBlock: () => ({ catalogVersion: 'v1.0.0-pilot' }),
   supportTicket: () => ({ priority: 'NORMAL', status: 'OPEN', salesforceCaseId: null, orderId: null, customerPhone: null, sentiment: null }),
@@ -52,7 +52,10 @@ const RELATIONS: Record<string, Record<string, { model: string; fk: string; kind
     variants: { model: 'menuItemVariant', fk: 'menuItemId', kind: 'many' }
   },
   menuCategory: { menuItems: { model: 'menuItem', fk: 'categoryId', kind: 'many' } },
-  chatSession: { turns: { model: 'chatTurn', fk: 'sessionId', kind: 'many' } },
+  chatSession: {
+    turns: { model: 'chatTurn', fk: 'sessionId', kind: 'many' },
+    user: { model: 'user', fk: 'id', kind: 'one', localKey: 'userId' }
+  },
   chatTurn: { session: { model: 'chatSession', fk: 'id', kind: 'one', localKey: 'sessionId' } }
 };
 

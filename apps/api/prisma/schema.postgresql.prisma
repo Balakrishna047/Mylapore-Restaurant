@@ -19,6 +19,7 @@ model User {
   addresses    CustomerAddress[]
   orders       Order[]
   carts        Cart[]
+  chatSessions ChatSession[]
   auditLogs    AuditLog[]
 }
 
@@ -282,6 +283,9 @@ model ChatSession {
   sessionToken  String             @unique
   outletId      String             @default("outlet-mylapore-001")
   status        String             @default("ACTIVE")
+  userId                String?
+  user                  User?              @relation(fields: [userId], references: [id])
+  cartToken             String?
   lockedUntil           DateTime?
   agentSessionId        String?
   agentSequence         Int                @default(0)

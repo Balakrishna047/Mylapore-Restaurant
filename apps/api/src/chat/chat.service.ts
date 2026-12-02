@@ -10,6 +10,7 @@ import { SessionLockGuard } from './session-lock.guard';
 import { SalesforceAgentService } from './salesforce-agent.service';
 import { SalesforceAdapter } from '../integrations/salesforce.adapter';
 import { PolicyService, POLICY_KEYS } from '../policy/policy.service';
+import { isAcceptableGuestToken, newGuestToken } from '../cart/cart-token';
 import { v4 as uuidv4 } from 'uuid';
 import * as crypto from 'crypto';
 
@@ -62,7 +63,12 @@ export class ChatService {
     return this.displayBlockService.buildCategoryButtonsBlock(categories);
   }
 
-  async createOrResumeSession(sessionToken?: string, outletId?: string) {
+  async createOrResumeSession(
+    sessionToken?: string,
+    outletId?: string,
+    authUser?: { id: string; email?: string; name?: string | null } | null,
+    guestCartToken?: string
+  ) {
     let session: any = null;
 
     if (sessionToken) {
@@ -72,6 +78,31 @@ export class ChatService {
       });
     }
 
+    let verifiedUser: { id: string; email?: string | null; name?: string | null } | null = null;
+    if (authUser?.id) {
+      const dbUser = this.prisma.user?.findUnique
+        ? await this.prisma.user
+            .findUnique({
+              where: { id: authUser.id },
+              select: { id: true, email: true, name: true }
+            })
+            .catch(() => null)
+        : null;
+      verifiedUser = dbUser || {
+        id: authUser.id,
+        email: authUser.email ?? null,
+        name: authUser.name ?? null
+      };
+    }
+
+    const safeCartToken = isAcceptableGuestToken(guestCartToken)
+      ? guestCartToken
+      : isAcceptableGuestToken(session?.cartToken)
+      ? session.cartToken
+      : verifiedUser
+      ? null
+      : newGuestToken();
+
     const categoryBlock = await this.categoryBlock();
 
     if (!session) {
@@ -79,14 +110,32 @@ export class ChatService {
         data: {
           sessionToken: `sess_${uuidv4()}`,
           outletId: outletId || 'outlet-mylapore-001',
-          status: 'ACTIVE'
+          status: 'ACTIVE',
+          userId: verifiedUser?.id || null,
+          cartToken: safeCartToken
+        },
+        include: { turns: true }
+      });
+    } else if (
+      (verifiedUser?.id && session.userId !== verifiedUser.id) ||
+      (safeCartToken && !session.cartToken)
+    ) {
+      const authChanged = Boolean(verifiedUser?.id && session.userId !== verifiedUser.id);
+      session = await this.prisma.chatSession.update({
+        where: { id: session.id },
+        data: {
+          ...(verifiedUser?.id ? { userId: verifiedUser.id } : {}),
+          ...(safeCartToken && !session.cartToken ? { cartToken: safeCartToken } : {}),
+          ...(authChanged ? { agentSessionId: null, agentSequence: 0, agentSessionStartedAt: null } : {})
         },
         include: { turns: true }
       });
     }
 
-    const welcomeMessage =
-      'Namaskaram! Welcome to Mylapore Express. I am your authentic South Indian culinary guide. How may I assist you with our freshly blast-chilled delicacies today?';
+    const effectiveName = verifiedUser?.name?.trim() || null;
+    const welcomeMessage = effectiveName
+      ? `Vanakkam, ${effectiveName}! Welcome to Mylapore Express. I am your authentic South Indian culinary guide. How may I assist you with our freshly blast-chilled delicacies today?`
+      : 'Namaskaram! Welcome to Mylapore Express. I am your authentic South Indian culinary guide. How may I assist you with our freshly blast-chilled delicacies today?';
 
     const executionMode: ExecutionMode = this.agentService.isConfigured() ? 'AGENTFORCE' : 'SIMPLE_MENU';
 
@@ -96,6 +145,10 @@ export class ChatService {
       status: session.status,
       outletId: session.outletId,
       executionMode,
+      isAuthenticated: Boolean(verifiedUser?.id),
+      customerName: effectiveName,
+      customerEmail: verifiedUser?.email ?? null,
+      cartToken: session.cartToken ?? null,
       welcomeMessage,
       displayBlocks: [categoryBlock]
     };
@@ -111,9 +164,12 @@ export class ChatService {
         throw new BadRequestException('User query message is required.');
       }
 
-      const session = await this.prisma.chatSession.findUnique({
+      const session: any = await this.prisma.chatSession.findUnique({
         where: { sessionToken },
-        include: { turns: { orderBy: { turnNumber: 'desc' }, take: 1 } }
+        include: {
+          turns: { orderBy: { turnNumber: 'desc' }, take: 1 },
+          user: { select: { id: true, name: true, email: true } }
+        }
       });
       if (!session) {
         throw new NotFoundException('Chat session not found. Please initialize a new session.');
@@ -145,6 +201,9 @@ export class ChatService {
             sessionToken,
             sessionRef: this.computeSessionRef(session.id),
             turnToken,
+            customerName: session.user?.name ?? null,
+            customerEmail: session.user?.email ?? null,
+            isAuthenticated: Boolean(session.userId || session.user?.id),
             signal: turnAbort.signal
           }),
           timeoutPromise
@@ -304,11 +363,58 @@ export class ChatService {
     turnId: string,
     requestId: string,
     query: string,
-    ctx?: { sessionToken: string; sessionRef: string; turnToken: string; signal?: AbortSignal }
+    ctx?: {
+      sessionToken: string;
+      sessionRef: string;
+      turnToken: string;
+      customerName?: string | null;
+      customerEmail?: string | null;
+      isAuthenticated?: boolean;
+      signal?: AbortSignal;
+    }
   ): Promise<TurnResult> {
     const q = query.toLowerCase().trim();
 
-    // 1. Order cancellation & tracking: NEVER performed in chat (no proof of who the customer is).
+    // MODE B: Agentforce (when explicitly enabled and configured — routes all 8 v15 lifecycle topics).
+    if (ctx && this.agentService.isConfigured()) {
+      const reply = await this.agentService.sendTurn(ctx, query);
+      if (reply) {
+        const allItems = await this.prisma.menuItem.findMany({
+          where: { isAvailable: true },
+          include: { category: true }
+        });
+
+        let dietaryFilter: string | null = null;
+        if (q.includes('jain')) dietaryFilter = 'JAIN';
+        else if (q.includes('vegan')) dietaryFilter = 'VEGAN';
+        else if (q.includes('gluten free') || q.includes('gluten-free')) dietaryFilter = 'GLUTEN_FREE';
+
+        const pool = dietaryFilter
+          ? allItems.filter((item) => this.parseList(item.dietaryTags).includes(dietaryFilter!))
+          : allItems;
+
+        const cards = this.pickDishCards(pool, query, reply.text, reply.actionResults);
+        const detailIntent =
+          /\b(detail|details|ingredient|ingredients|allergen|allergens|allergy|nut|nuts|peanut|peanuts|milk|dairy|gluten|reheat|reheating|spice|nutrition|blast[- ]?chilled|price|cost|how much)\b/i.test(
+            q
+          ) ||
+          q.startsWith('item:') ||
+          this.hasDetailActionPayload(reply.actionResults);
+
+        const blocks: any[] = [];
+        if (cards.length === 1 && detailIntent) {
+          blocks.push(this.displayBlockService.buildMenuItemDetailBlock(cards[0]));
+        } else if (cards.length > 0) {
+          blocks.push(this.displayBlockService.buildMenuItemListBlock(cards.slice(0, 6)));
+        } else if (/categor|menu|browse|what do you have|recommend/.test(`${q} ${reply.text.toLowerCase()}`)) {
+          blocks.push(await this.categoryBlock());
+        }
+        return { agentText: reply.text, blocks, executionMode: 'AGENTFORCE' };
+      }
+    }
+
+    // Deterministic SIMPLE_MENU Fallbacks (when Agentforce is disabled or returned null):
+    // 1. Order cancellation & tracking: NEVER performed without verified turn+user context.
     const isCancelIntent = /\b(cancel|cancellation)\b/i.test(q) && /\border\b|myl-|ord-/i.test(q);
     const isTrackIntent =
       /\b(track|tracking|order status|where is my order|where's my order|where is my food|where's my food|where is my delivery|check (my )?order|status of my order)\b/i.test(q) ||
@@ -329,7 +435,7 @@ export class ChatService {
       };
     }
 
-    // 3. Support escalation: stores a local request and reports only what is actually true.
+    // 2. Support escalation fallback: stores a local request and reports only what is actually true.
     const isBotIdentityQuestion = /\b(are you|you an?)\b.*\b(ai|ai agent|bot|chatbot|human|robot)\b/i.test(q);
     const isSupportIntent =
       !isBotIdentityQuestion &&
@@ -344,8 +450,8 @@ export class ChatService {
       try {
         ticket = await this.prisma.supportTicket.create({
           data: {
-            customerName: 'Web chat guest (contact details not provided)',
-            customerEmail: 'not-provided@chat.invalid',
+            customerName: ctx?.customerName || 'Web chat guest (contact details not provided)',
+            customerEmail: ctx?.customerEmail || 'not-provided@chat.invalid',
             subject: `[Web Chat Escalation] ${query.substring(0, 60)}`,
             description: query,
             priority,
@@ -384,49 +490,16 @@ export class ChatService {
       };
     }
 
-    const allItems = await this.prisma.menuItem.findMany({
-      where: { isAvailable: true },
-      include: { category: true }
-    });
-
-    // MODE B: Agentforce (only when explicitly enabled and fully configured).
-    if (ctx && this.agentService.isConfigured()) {
-      const reply = await this.agentService.sendTurn(ctx, query);
-      if (reply) {
-        let dietaryFilter: string | null = null;
-        if (q.includes('jain')) dietaryFilter = 'JAIN';
-        else if (q.includes('vegan')) dietaryFilter = 'VEGAN';
-        else if (q.includes('gluten free') || q.includes('gluten-free')) dietaryFilter = 'GLUTEN_FREE';
-
-        const pool = dietaryFilter
-          ? allItems.filter((item) => this.parseList(item.dietaryTags).includes(dietaryFilter!))
-          : allItems;
-
-        const cards = this.pickDishCards(pool, query, reply.text, reply.actionResults);
-        const detailIntent =
-          /\b(detail|details|ingredient|ingredients|allergen|allergens|allergy|nut|nuts|peanut|peanuts|milk|dairy|gluten|reheat|reheating|spice|nutrition|blast[- ]?chilled|price|cost|how much)\b/i.test(
-            q
-          ) ||
-          q.startsWith('item:') ||
-          this.hasDetailActionPayload(reply.actionResults);
-
-        const blocks: any[] = [];
-        if (cards.length === 1 && detailIntent) {
-          blocks.push(this.displayBlockService.buildMenuItemDetailBlock(cards[0]));
-        } else if (cards.length > 0) {
-          blocks.push(this.displayBlockService.buildMenuItemListBlock(cards.slice(0, 6)));
-        } else if (/categor|menu|browse|what do you have|recommend/.test(`${q} ${reply.text.toLowerCase()}`)) {
-          blocks.push(await this.categoryBlock());
-        }
-        return { agentText: reply.text, blocks, executionMode: 'AGENTFORCE' };
-      }
-    }
-
-    // 4. Policy FAQs fallback (when Agentforce is disabled or unavailable).
+    // 3. Policy FAQs fallback.
     const policyFallback = await this.tryPolicyFaqFallback(q);
     if (policyFallback) {
       return policyFallback;
     }
+
+    const allItems = await this.prisma.menuItem.findMany({
+      where: { isAvailable: true },
+      include: { category: true }
+    });
 
     // 5. Off-menu requests: answered from the real menu, not from claims about the kitchen.
     const OFF_MENU_TERMS = [

@@ -1,8 +1,8 @@
-import { Controller, Post, Get, Body, Param, Headers, Query, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, Param, Headers, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader, ApiSecurity, ApiQuery } from '@nestjs/swagger';
 import { AgentService } from './agent.service';
 import { AgentforceApiKeyGuard } from '../common/agentforce-api-key.guard';
-import { AgentTurnTokenGuard, RequiresTurnToken } from '../common/agent-turn-token.guard';
+import { AgentTurnTokenGuard, AgentTurnIdentity, RequiresTurnToken } from '../common/agent-turn-token.guard';
 
 @ApiTags('Agent Gateway')
 @ApiSecurity('agentforce-key')
@@ -126,5 +126,82 @@ export class AgentController {
     }
   ) {
     return this.agentService.createSupportCase(body);
+  }
+
+  @RequiresTurnToken()
+  @Get('cart')
+  @ApiOperation({
+    summary: 'Get cart summary bound to the active turn token and session user/guest',
+    operationId: 'agentforceGetCart'
+  })
+  async getCart(@Req() req: any) {
+    return this.agentService.getCartSummary(req.agentTurn as AgentTurnIdentity | undefined);
+  }
+
+  @RequiresTurnToken()
+  @Post('cart/items')
+  @ApiOperation({
+    summary: 'Add an item to the active session cart (verified by x-turn-token)',
+    operationId: 'agentforceAddCartItem'
+  })
+  async addCartItem(
+    @Req() req: any,
+    @Body()
+    body: {
+      menuItemId?: string;
+      itemName?: string;
+      quantity?: number;
+      variantId?: string;
+      spiceLevel?: string;
+      specialInstructions?: string;
+    }
+  ) {
+    return this.agentService.addItemToCart(req.agentTurn as AgentTurnIdentity | undefined, body);
+  }
+
+  @RequiresTurnToken()
+  @Get('orders/active')
+  @ApiOperation({
+    summary: 'List active orders for the authenticated chat session user',
+    operationId: 'agentforceGetActiveOrders'
+  })
+  async getActiveOrders(@Req() req: any) {
+    return this.agentService.getActiveOrdersForTurn(req.agentTurn as AgentTurnIdentity | undefined);
+  }
+
+  @RequiresTurnToken()
+  @Patch('orders/:orderNumber/reschedule')
+  @ApiOperation({
+    summary: 'Reschedule delivery slot for an authenticated user order (cutoff enforced)',
+    operationId: 'agentforceRescheduleOrder'
+  })
+  async rescheduleOrder(
+    @Req() req: any,
+    @Param('orderNumber') orderNumber: string,
+    @Body() body: { newDeliverySlot?: string; deliverySlot?: string; reason?: string }
+  ) {
+    return this.agentService.rescheduleOrderForTurn(
+      req.agentTurn as AgentTurnIdentity | undefined,
+      orderNumber,
+      body
+    );
+  }
+
+  @RequiresTurnToken()
+  @Post('orders/:orderNumber/cancel')
+  @ApiOperation({
+    summary: 'Cancel an authenticated user order enforcing PolicyService refund tiers and cutoff rules',
+    operationId: 'agentforceCancelOrderByNumber'
+  })
+  async cancelOrder(
+    @Req() req: any,
+    @Param('orderNumber') orderNumber: string,
+    @Body() body: { confirmation?: boolean; reason?: string }
+  ) {
+    return this.agentService.cancelOrderForTurn(
+      req.agentTurn as AgentTurnIdentity | undefined,
+      orderNumber,
+      body
+    );
   }
 }

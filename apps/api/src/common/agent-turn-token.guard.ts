@@ -1,8 +1,9 @@
 import { CanActivate, ExecutionContext, Injectable, Logger, SetMetadata, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 
-/** Marks an /agent/* route that changes state (cancellation, support cases). */
+/** Marks an /agent/* route that changes state (cancellation, support cases, cart, active orders). */
 export const REQUIRES_TURN_TOKEN = 'agent:requiresTurnToken';
 export const RequiresTurnToken = () => SetMetadata(REQUIRES_TURN_TOKEN, true);
 
@@ -10,6 +11,15 @@ export const RequiresTurnToken = () => SetMetadata(REQUIRES_TURN_TOKEN, true);
 export const TURN_TOKEN_TTL_MS = 120_000;
 
 export type TurnTokenMode = 'optional' | 'writes' | 'required';
+
+export interface AgentTurnIdentity {
+  turnId: string;
+  sessionId: string;
+  userId: string | null;
+  customerEmail: string | null;
+  customerName: string | null;
+  cartToken: string | null;
+}
 
 export function turnTokenMode(): TurnTokenMode {
   const v = (process.env.AGENT_TURN_TOKEN_MODE || 'optional').trim().toLowerCase();
@@ -21,11 +31,7 @@ export function turnTokenMode(): TurnTokenMode {
  * Salesforce forwards it back on /agent/* as the `x-turn-token` header. A valid token is one the BFF issued
  * for a chat turn that is still PROCESSING and started less than TURN_TOKEN_TTL_MS ago.
  *
- * Runs AFTER AgentforceApiKeyGuard. AGENT_TURN_TOKEN_MODE:
- *  - optional (default): a presented token must be valid; a missing token is allowed (Salesforce does not
- *    forward it yet, so enforcing would break the Concierge);
- *  - writes: additionally required on routes marked @RequiresTurnToken();
- *  - required: required on every /agent/* route.
+ * When a valid token is present, binds `request.agentTurn` to the owning ChatSession and authenticated User.
  */
 @Injectable()
 export class AgentTurnTokenGuard implements CanActivate {
@@ -52,20 +58,56 @@ export class AgentTurnTokenGuard implements CanActivate {
       throw new UnauthorizedException('Invalid turn token.');
     }
 
-    const turn = await this.prisma.chatTurn.findFirst({
+    const turn: any = await this.prisma.chatTurn.findFirst({
       where: {
         turnToken: token,
         status: 'PROCESSING',
         createdAt: { gte: new Date(Date.now() - TURN_TOKEN_TTL_MS) }
       },
-      select: { id: true, sessionId: true }
+      include: {
+        session: {
+          include: {
+            user: {
+              select: { id: true, email: true, name: true }
+            }
+          }
+        }
+      }
     });
     if (!turn) {
       this.logger.warn('Rejected /agent/* call with an unknown, finished or expired turn token');
       throw new UnauthorizedException('Turn token is not valid for an active chat turn.');
     }
 
-    request.agentTurn = { turnId: turn.id, sessionId: turn.sessionId };
+    // Optional binding check: when caller presents sessionRef alongside CHAT_HMAC_SECRET, verify they match this session.
+    const rawRef =
+      (typeof request.headers['x-session-ref'] === 'string' && request.headers['x-session-ref'].trim()) ||
+      (typeof request.body?.sessionRef === 'string' && request.body.sessionRef.trim()) ||
+      (typeof request.query?.sessionRef === 'string' && request.query.sessionRef.trim()) ||
+      '';
+    if (rawRef && process.env.CHAT_HMAC_SECRET) {
+      const expectedRef = `sref_${crypto
+        .createHmac('sha256', process.env.CHAT_HMAC_SECRET)
+        .update(`session:${turn.sessionId}`)
+        .digest('hex')
+        .slice(0, 32)}`;
+      if (rawRef !== expectedRef) {
+        this.logger.warn('Rejected /agent/* call with mismatched session_ref for turn token');
+        throw new UnauthorizedException('Session reference mismatch for active turn token.');
+      }
+    }
+
+    const session = turn.session || null;
+    const user = session?.user || null;
+    const identity: AgentTurnIdentity = {
+      turnId: turn.id,
+      sessionId: turn.sessionId,
+      userId: session?.userId ?? user?.id ?? null,
+      customerEmail: user?.email ?? null,
+      customerName: user?.name ?? null,
+      cartToken: session?.cartToken ?? null
+    };
+    request.agentTurn = identity;
     return true;
   }
 }

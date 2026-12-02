@@ -185,32 +185,56 @@ describe('ChatService (Chat BFF)', () => {
     expect(persisted[0].catalogVersion).toBe('live-2026-11-28');
   });
 
-  it('routes policy and kitchen-hours queries to AGENTFORCE when enabled, while keeping instant order-cancel deflection', async () => {
-    mockPrisma.chatSession.findUnique.mockResolvedValue({
-      id: 'sess-123',
-      sessionToken: 'test-token',
-      status: 'ACTIVE',
-      turns: []
-    });
+  it('greets authenticated users by name with isAuthenticated=true and passes identity into Agentforce turns', async () => {
+    mockPrisma.user = {
+      findUnique: jest.fn().mockResolvedValue({ id: 'user-1', name: 'Ananya', email: 'ananya@example.com' })
+    };
+    mockPrisma.chatSession.findUnique.mockResolvedValue(null);
+
     const sendTurn = jest.fn().mockResolvedValue({
-      text: 'Kitchen hours: 11:00 AM to 10:00 PM. Cancellation policy: 100% refund before kitchen acceptance; 50% after.',
+      text: 'Your active order MYL-2026-1001 is CONFIRMED.',
       actionResults: []
     });
     const sfAgent: any = { isConfigured: () => true, sendTurn };
     const chatWithSf = new ChatService(mockPrisma, displayBlockService, policyMock, sfAgent, adapterMock);
 
-    const policyTurn = await chatWithSf.executeTurn('test-token', 'What are your kitchen hours and cancellation policy?');
-    expect(policyTurn.executionMode).toBe('AGENTFORCE');
-    expect(policyTurn.agentText).toContain('11:00 AM to 10:00 PM');
-    expect(sendTurn).toHaveBeenCalledTimes(1);
+    const session = await chatWithSf.createOrResumeSession(undefined, 'outlet-mylapore-001', {
+      id: 'user-1',
+      name: 'Ananya',
+      email: 'ananya@example.com'
+    });
+    expect(session.isAuthenticated).toBe(true);
+    expect(session.customerName).toBe('Ananya');
+    expect(session.customerEmail).toBe('ananya@example.com');
+    expect(session.welcomeMessage).toContain('Vanakkam, Ananya!');
 
-    const cancelTurn = await chatWithSf.executeTurn('test-token', 'Please cancel my order ORD-12345');
-    expect(cancelTurn.executionMode).toBe('SIMPLE_MENU');
-    expect(cancelTurn.agentText).toContain("can't cancel orders in chat");
-    expect(sendTurn).toHaveBeenCalledTimes(1);
+    const guestSession = await chatWithSf.createOrResumeSession();
+    expect(guestSession.isAuthenticated).toBe(false);
+    expect(guestSession.customerName).toBeNull();
+    expect(guestSession.welcomeMessage).toContain('Namaskaram!');
+
+    mockPrisma.chatSession.findUnique.mockResolvedValue({
+      id: 'sess-123',
+      sessionToken: 'auth-token',
+      userId: 'user-1',
+      user: { id: 'user-1', name: 'Ananya', email: 'ananya@example.com' },
+      status: 'ACTIVE',
+      turns: []
+    });
+
+    const policyTurn = await chatWithSf.executeTurn('auth-token', 'What are your kitchen hours and cancellation policy?');
+    expect(policyTurn.executionMode).toBe('AGENTFORCE');
+    expect(sendTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isAuthenticated: true,
+        customerName: 'Ananya',
+        customerEmail: 'ananya@example.com'
+      }),
+      'What are your kitchen hours and cancellation policy?'
+    );
   });
 
-  it('falls back to PolicyService SIMPLE_MENU when Salesforce is disabled or returns null', async () => {
+  it('falls back to PolicyService and cancel deflection in SIMPLE_MENU when Salesforce is disabled or returns null', async () => {
     mockPrisma.chatSession.findUnique.mockResolvedValue({
       id: 'sess-123',
       sessionToken: 'test-token',
@@ -218,13 +242,15 @@ describe('ChatService (Chat BFF)', () => {
       turns: []
     });
 
-    // Disabled Agentforce
     const disabledTurn = await chatService.executeTurn('test-token', 'What are your kitchen hours and cancellation policy?');
     expect(disabledTurn.executionMode).toBe('SIMPLE_MENU');
     expect(disabledTurn.agentText).toContain('Cancellation & Refund Policy');
     expect(disabledTurn.agentText).toContain('tiers from config');
 
-    // Enabled Agentforce that returns null (error/timeout fallback)
+    const disabledCancelTurn = await chatService.executeTurn('test-token', 'Please cancel my order ORD-12345');
+    expect(disabledCancelTurn.executionMode).toBe('SIMPLE_MENU');
+    expect(disabledCancelTurn.agentText).toContain("can't cancel orders in chat");
+
     const failingAgent: any = { isConfigured: () => true, sendTurn: jest.fn().mockResolvedValue(null) };
     const chatWithFailingSf = new ChatService(mockPrisma, displayBlockService, policyMock, failingAgent, adapterMock);
     const fallbackTurn = await chatWithFailingSf.executeTurn('test-token', 'What are your kitchen hours and cancellation policy?');

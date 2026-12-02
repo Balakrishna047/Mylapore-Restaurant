@@ -1,13 +1,17 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { SupportService } from '../support/support.service';
 import { OutboxService } from '../integrations/outbox.service';
 import { PolicyService } from '../policy/policy.service';
+import { CartService } from '../cart/cart.service';
+import { newGuestToken } from '../cart/cart-token';
+import { AgentTurnIdentity } from '../common/agent-turn-token.guard';
 import * as crypto from 'crypto';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PREVIEW_SCOPE = 'AGENT_CANCEL_PREVIEW';
+const TERMINAL_ORDER_STATUSES = ['DELIVERED', 'COMPLETED', 'CANCELLED', 'REFUNDED'];
 
 @Injectable()
 export class AgentService {
@@ -16,7 +20,8 @@ export class AgentService {
     private ordersService: OrdersService,
     private supportService: SupportService,
     private outboxService: OutboxService,
-    private policyService: PolicyService
+    private policyService: PolicyService,
+    private cartService?: CartService
   ) {}
 
   async listMenuCategories(params: { outletId?: string }) {
@@ -397,6 +402,253 @@ export class AgentService {
       message: synced
         ? 'Support request recorded and sent to the Service Cloud queue.'
         : `Support request recorded (reference ${ticket.id}). It has not been created in Service Cloud yet; the team will follow up by email.`
+    };
+  }
+
+  private requireTurnIdentity(turn?: AgentTurnIdentity): AgentTurnIdentity {
+    if (!turn || !turn.sessionId) {
+      throw new UnauthorizedException('A valid active x-turn-token is required for this agent operation.');
+    }
+    return turn;
+  }
+
+  private requireAuthenticatedTurn(turn?: AgentTurnIdentity): AgentTurnIdentity {
+    const ident = this.requireTurnIdentity(turn);
+    if (!ident.userId) {
+      throw new UnauthorizedException('Authentication required: please sign in to view or modify your orders.');
+    }
+    return ident;
+  }
+
+  private async ensureCartToken(ident: AgentTurnIdentity): Promise<string | undefined> {
+    if (ident.userId) return undefined;
+    if (ident.cartToken) return ident.cartToken;
+    const generated = newGuestToken();
+    await this.prisma.chatSession
+      ?.update?.({
+        where: { id: ident.sessionId },
+        data: { cartToken: generated }
+      })
+      .catch(() => null);
+    ident.cartToken = generated;
+    return generated;
+  }
+
+  async getCartSummary(turn?: AgentTurnIdentity) {
+    if (!this.cartService) {
+      throw new BadRequestException('Cart service is unavailable.');
+    }
+    const ident = this.requireTurnIdentity(turn);
+    const guestToken = await this.ensureCartToken(ident);
+    const cart = await this.cartService.getOrCreateCart(ident.userId || undefined, guestToken);
+    return {
+      success: true,
+      itemCount: cart.itemCount,
+      subtotal: cart.subtotal,
+      currency: 'USD',
+      checkoutUrl: '/checkout',
+      items: (cart.items || []).map((i: any) => ({
+        id: i.id,
+        menuItemId: i.menuItemId,
+        name: i.name || i.menuItem?.name,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        lineTotal: i.lineTotal
+      }))
+    };
+  }
+
+  async addItemToCart(
+    turn: AgentTurnIdentity | undefined,
+    body: {
+      menuItemId?: string;
+      itemName?: string;
+      quantity?: number;
+      variantId?: string;
+      spiceLevel?: string;
+      specialInstructions?: string;
+    }
+  ) {
+    if (!this.cartService) {
+      throw new BadRequestException('Cart service is unavailable.');
+    }
+    const ident = this.requireTurnIdentity(turn);
+    const lookup = String(body?.menuItemId || body?.itemName || '').trim();
+    if (!lookup) {
+      throw new BadRequestException('menuItemId or itemName is required.');
+    }
+    const qty = body?.quantity === undefined ? 1 : Number(body.quantity);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 20) {
+      throw new BadRequestException('quantity must be a whole number between 1 and 20.');
+    }
+
+    const menuItem = await this.prisma.menuItem.findFirst({
+      where: {
+        isAvailable: true,
+        OR: [
+          { id: lookup },
+          { slug: lookup.toLowerCase() },
+          { name: { equals: lookup, mode: 'insensitive' } },
+          { name: { contains: lookup, mode: 'insensitive' } }
+        ]
+      }
+    });
+    if (!menuItem) {
+      throw new NotFoundException(`Menu item "${lookup}" is unavailable or not found on the published menu.`);
+    }
+
+    const guestToken = await this.ensureCartToken(ident);
+    const cart = await this.cartService.addItem({
+      userId: ident.userId || undefined,
+      sessionToken: guestToken,
+      menuItemId: menuItem.id,
+      quantity: qty,
+      variantId: body?.variantId,
+      spiceLevel: body?.spiceLevel,
+      specialInstructions: body?.specialInstructions
+    });
+
+    return {
+      success: true,
+      itemAdded: {
+        menuItemId: menuItem.id,
+        name: menuItem.name,
+        quantity: qty,
+        unitPrice: menuItem.basePrice
+      },
+      itemCount: cart.itemCount,
+      subtotal: cart.subtotal,
+      currency: 'USD',
+      checkoutUrl: '/checkout',
+      items: (cart.items || []).map((i: any) => ({
+        id: i.id,
+        menuItemId: i.menuItemId,
+        name: i.name || i.menuItem?.name,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        lineTotal: i.lineTotal
+      }))
+    };
+  }
+
+  async getActiveOrdersForTurn(turn?: AgentTurnIdentity) {
+    const ident = this.requireAuthenticatedTurn(turn);
+    const orders = await this.prisma.order.findMany({
+      where: {
+        userId: ident.userId!,
+        status: { notIn: TERMINAL_ORDER_STATUSES }
+      },
+      include: { items: true },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    const mapped = await Promise.all(
+      orders.map(async (o: any) => {
+        const refundPercentage = await this.policyService.refundPercentFor(o.status);
+        return {
+          orderId: o.id,
+          orderNumber: o.orderNumber,
+          status: o.status,
+          deliverySlot: o.deliverySlot,
+          eta: o.deliverySlot,
+          total: o.total,
+          currency: 'USD',
+          canReschedule: ['PENDING_PAYMENT', 'PAID', 'CONFIRMED', 'ACCEPTED'].includes(o.status),
+          canCancel: refundPercentage !== null,
+          refundPercentage: refundPercentage ?? 0,
+          items: (o.items || []).map((i: any) => ({
+            name: i.name,
+            quantity: i.quantity,
+            unitPrice: i.unitPrice
+          }))
+        };
+      })
+    );
+
+    return {
+      success: true,
+      authenticated: true,
+      orders: mapped
+    };
+  }
+
+  async rescheduleOrderForTurn(
+    turn: AgentTurnIdentity | undefined,
+    orderNumberOrId: string,
+    body: { newDeliverySlot?: string; deliverySlot?: string; reason?: string }
+  ) {
+    const ident = this.requireAuthenticatedTurn(turn);
+    const newSlot = String(body?.newDeliverySlot || body?.deliverySlot || '').trim();
+    if (!newSlot || newSlot.length > 120) {
+      throw new BadRequestException('newDeliverySlot is required.');
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: {
+        userId: ident.userId!,
+        OR: [{ orderNumber: orderNumberOrId }, { id: orderNumberOrId }]
+      }
+    });
+    if (!order) {
+      throw new NotFoundException('Order not found or inaccessible');
+    }
+
+    const updated: any = await this.ordersService.rescheduleOrder(
+      order.id,
+      newSlot,
+      body?.reason || 'Rescheduled via Agentforce concierge'
+    );
+    return {
+      success: true,
+      orderId: updated.id,
+      orderNumber: updated.orderNumber,
+      status: updated.status,
+      deliverySlot: updated.deliverySlot,
+      message: `Order ${updated.orderNumber} rescheduled to "${updated.deliverySlot}".`
+    };
+  }
+
+  async cancelOrderForTurn(
+    turn: AgentTurnIdentity | undefined,
+    orderNumberOrId: string,
+    body: { confirmation?: boolean; reason?: string }
+  ) {
+    const ident = this.requireAuthenticatedTurn(turn);
+    if (body?.confirmation !== true) {
+      throw new BadRequestException('Explicit confirmation (confirmation: true) is required to cancel an order.');
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: {
+        userId: ident.userId!,
+        OR: [{ orderNumber: orderNumberOrId }, { id: orderNumberOrId }]
+      }
+    });
+    if (!order) {
+      throw new NotFoundException('Order not found or inaccessible');
+    }
+
+    const eligiblePercent = await this.policyService.refundPercentFor(order.status);
+    const cancelled: any = await this.ordersService.cancelOrder(
+      order.id,
+      body?.reason || 'Customer requested cancellation via Agentforce concierge',
+      { createdBy: 'AGENTFORCE' }
+    );
+    const outcome = cancelled?.refundOutcome as { accepted: boolean; status: string; amount: number } | null | undefined;
+    const refundAmount = outcome?.accepted ? outcome.amount : 0;
+
+    return {
+      success: true,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      status: 'CANCELLED',
+      refundPercentage: eligiblePercent ?? 0,
+      refundAmount,
+      refundStatus: !outcome || outcome.status === 'NONE' ? 'NO_PAYMENT_TAKEN' : outcome.status,
+      message:
+        refundAmount > 0
+          ? `Order ${order.orderNumber} cancelled (${eligiblePercent ?? 0}% policy tier, $${refundAmount.toFixed(2)} refund initiated).`
+          : `Order ${order.orderNumber} cancelled under our cancellation policy.`
     };
   }
 }

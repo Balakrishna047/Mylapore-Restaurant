@@ -9,10 +9,12 @@ import {
   Query,
   BadRequestException
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiHeader, ApiBearerAuth } from '@nestjs/swagger';
 import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
 import { ChatService } from './chat.service';
 import { SessionLockGuard } from './session-lock.guard';
+import { OptionalJwtAuthGuard } from '../common/jwt-auth.guard';
+import { CurrentUser } from '../common/current-user.decorator';
 
 export class CreateSessionDto {
   @IsString()
@@ -22,6 +24,10 @@ export class CreateSessionDto {
   @IsString()
   @IsOptional()
   outletId?: string;
+
+  @IsString()
+  @IsOptional()
+  cartToken?: string;
 }
 
 export class ExecuteTurnDto {
@@ -40,13 +46,19 @@ export class ChatController {
   constructor(private readonly chatService: ChatService) {}
 
   @Post('session')
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Initialize or resume an anonymous guest chat session',
+    summary: 'Initialize or resume a guest or authenticated customer chat session',
     operationId: 'chatCreateSession'
   })
   @ApiResponse({ status: 200, description: 'Session created or resumed with greeting' })
-  async createSession(@Body() body: CreateSessionDto) {
-    return this.chatService.createOrResumeSession(body?.sessionToken, body?.outletId);
+  async createSession(
+    @Body() body: CreateSessionDto,
+    @CurrentUser() user?: { id: string; email?: string; name?: string } | null,
+    @Headers('x-session-token') cartSessionToken?: string
+  ) {
+    return this.chatService.createOrResumeSession(body?.sessionToken, body?.outletId, user, body?.cartToken || cartSessionToken);
   }
 
   @Post('turn')

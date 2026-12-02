@@ -9,6 +9,12 @@ export interface AgentTurnContext {
   sessionRef: string;
   /** Per-turn HMAC capability. Sent as `turn_token`. Never exposed to the browser. */
   turnToken: string;
+  /** Verified customer display name when authenticated; null for guests. */
+  customerName?: string | null;
+  /** Verified customer email when authenticated; null for guests. */
+  customerEmail?: string | null;
+  /** True only when backed by a verified JWT customer session. */
+  isAuthenticated?: boolean;
   /** Deadline abort signal from ChatService TURN_DEADLINE_MS. */
   signal?: AbortSignal;
 }
@@ -129,7 +135,12 @@ export class SalesforceAgentService {
   }
 
   private variables(ctx: AgentTurnContext, includeTurn: boolean) {
-    const vars = [{ name: 'session_ref', type: 'Text', value: ctx.sessionRef }];
+    const vars: Array<{ name: string; type: string; value: string | boolean }> = [
+      { name: 'session_ref', type: 'Text', value: ctx.sessionRef },
+      { name: 'customer_name', type: 'Text', value: ctx.customerName || '' },
+      { name: 'customer_email', type: 'Text', value: ctx.customerEmail || '' },
+      { name: 'is_authenticated', type: 'Boolean', value: Boolean(ctx.isAuthenticated) }
+    ];
     if (includeTurn) vars.push({ name: 'turn_token', type: 'Text', value: ctx.turnToken });
     return vars;
   }

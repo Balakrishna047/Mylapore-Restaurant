@@ -5,9 +5,10 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { OrdersModule } from '../orders/orders.module';
 import { SupportModule } from '../support/support.module';
 import { IntegrationsModule } from '../integrations/integrations.module';
+import { CartModule } from '../cart/cart.module';
 
 @Module({
-  imports: [PrismaModule, OrdersModule, SupportModule, IntegrationsModule],
+  imports: [PrismaModule, OrdersModule, SupportModule, IntegrationsModule, CartModule],
   controllers: [AgentController],
   providers: [AgentService],
   exports: [AgentService]

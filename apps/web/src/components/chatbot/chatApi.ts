@@ -134,6 +134,10 @@ export interface InitSessionResponse {
   outletId: string;
   welcomeMessage: string;
   executionMode?: 'AGENTFORCE' | 'SIMPLE_MENU';
+  isAuthenticated?: boolean;
+  customerName?: string | null;
+  customerEmail?: string | null;
+  cartToken?: string | null;
   displayBlocks: ChatDisplayBlock[];
 }
 
@@ -152,16 +156,27 @@ export interface TurnResponse {
 export const chatApi = {
   async initSession(outletId?: string): Promise<InitSessionResponse> {
     const existingToken = getStoredChatSessionToken();
+    const jwt = typeof window !== 'undefined' ? localStorage.getItem('mylapore_token') : null;
+    const guestCartToken = typeof window !== 'undefined' ? localStorage.getItem('mylapore_session_token') : null;
+    const headers: Record<string, string> = {};
+    if (jwt) headers.Authorization = `Bearer ${jwt}`;
+    if (guestCartToken) headers['x-session-token'] = guestCartToken;
+
     const data = await requestWithRetry<InitSessionResponse>('/chat/session', {
       method: 'POST',
+      headers,
       body: JSON.stringify({
         sessionToken: existingToken || undefined,
-        outletId: outletId || 'outlet-mylapore-001'
+        outletId: outletId || 'outlet-mylapore-001',
+        cartToken: guestCartToken || undefined
       })
     });
 
     if (data.sessionToken) {
       storeChatSessionToken(data.sessionToken);
+    }
+    if (typeof window !== 'undefined' && data.cartToken && !localStorage.getItem('mylapore_session_token')) {
+      localStorage.setItem('mylapore_session_token', data.cartToken);
     }
     return data;
   },
