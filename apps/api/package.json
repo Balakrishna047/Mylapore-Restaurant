@@ -13,7 +13,7 @@
     "prisma:push:pg": "prisma db push --schema=./prisma/schema.postgresql.prisma",
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
-    "prisma:migrate:deploy:pg": "prisma migrate deploy --schema=./prisma/schema.postgresql.prisma",
+    "prisma:migrate:deploy:pg": "node prisma/deploy-pg.js",
     "prisma:migrate:baseline:pg": "prisma migrate resolve --applied 0_init --schema=./prisma/schema.postgresql.prisma",
     "prisma:seed": "node dist/prisma/seed.js",
     "seed": "ts-node src/prisma/seed.ts",
