@@ -260,16 +260,7 @@ export class ChatService {
     return raw.includes('"detailcard"') || raw.includes('"reheatinginstructions"') || raw.includes('"allergens"');
   }
 
-  private async processTurnIntent(
-    sessionId: string,
-    turnId: string,
-    requestId: string,
-    query: string,
-    ctx?: { sessionToken: string; sessionRef: string; turnToken: string; signal?: AbortSignal }
-  ): Promise<TurnResult> {
-    const q = query.toLowerCase().trim();
-
-    // 1. Policy FAQs. Answers come from the shared policy configuration, never from text in this file.
+  private async tryPolicyFaqFallback(q: string): Promise<TurnResult | null> {
     if (/(refund policy|cancellation policy|how to cancel|can i get a refund|return policy|cancellation rule|refund rule)/.test(q)) {
       return {
         agentText: `**Cancellation & Refund Policy**\n\n${await this.policyService.refundPolicyText()}`,
@@ -305,8 +296,19 @@ export class ChatService {
         executionMode: 'SIMPLE_MENU'
       };
     }
+    return null;
+  }
 
-    // 2. Order cancellation & tracking: NEVER performed in chat (no proof of who the customer is).
+  private async processTurnIntent(
+    sessionId: string,
+    turnId: string,
+    requestId: string,
+    query: string,
+    ctx?: { sessionToken: string; sessionRef: string; turnToken: string; signal?: AbortSignal }
+  ): Promise<TurnResult> {
+    const q = query.toLowerCase().trim();
+
+    // 1. Order cancellation & tracking: NEVER performed in chat (no proof of who the customer is).
     const isCancelIntent = /\b(cancel|cancellation)\b/i.test(q) && /\border\b|myl-|ord-/i.test(q);
     const isTrackIntent =
       /\b(track|tracking|order status|where is my order|where's my order|where is my food|where's my food|where is my delivery|check (my )?order|status of my order)\b/i.test(q) ||
@@ -420,7 +422,13 @@ export class ChatService {
       }
     }
 
-    // 4. Off-menu requests: answered from the real menu, not from claims about the kitchen.
+    // 4. Policy FAQs fallback (when Agentforce is disabled or unavailable).
+    const policyFallback = await this.tryPolicyFaqFallback(q);
+    if (policyFallback) {
+      return policyFallback;
+    }
+
+    // 5. Off-menu requests: answered from the real menu, not from claims about the kitchen.
     const OFF_MENU_TERMS = [
       'chicken', 'mutton', 'lamb', 'beef', 'pork', 'fish', 'seafood', 'prawn', 'shrimp', 'egg', 'eggs', 'non-veg', 'non veg', 'meat',
       'pizza', 'burger', 'burgers', 'fries', 'french fries', 'pasta', 'taco', 'tacos', 'sandwich', 'hot dog', 'sushi', 'noodles', 'chinese', 'shawarma'
