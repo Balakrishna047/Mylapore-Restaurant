@@ -221,9 +221,14 @@ export class SalesforceAgentService {
 
       const msgData: any = await res.json();
       const messages: any[] = Array.isArray(msgData.messages) ? msgData.messages : [];
-      const text = String(messages.find((m) => typeof m?.message === 'string')?.message || '')
+      let text = String(messages.find((m) => typeof m?.message === 'string')?.message || '')
         .replace(/^ESType Message\s*/i, '')
         .trim();
+      const hasEscalate = messages.some((m) => String(m?.type || '').toLowerCase() === 'escalate');
+      if (!text && hasEscalate) {
+        text =
+          'I have escalated your request to a Mylapore Express support specialist. If a live representative does not connect right away here, I can also open a priority support case for you or you can email support@mylaporeexpress.com.';
+      }
       if (!text) {
         await this.clearAgentSession(ctx.sessionToken);
         return null;

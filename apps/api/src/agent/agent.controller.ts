@@ -69,6 +69,16 @@ export class AgentController {
     return this.agentService.getMenuItemDetails(itemId);
   }
 
+  @RequiresTurnToken()
+  @Get('orders/active')
+  @ApiOperation({
+    summary: 'List active orders for the authenticated chat session user',
+    operationId: 'agentforceGetActiveOrders'
+  })
+  async getActiveOrders(@Req() req: any) {
+    return this.agentService.getActiveOrdersForTurn(req.agentTurn as AgentTurnIdentity | undefined);
+  }
+
   @Get('orders/:orderId')
   @ApiOperation({
     summary: 'Get order status for verified caller',
@@ -157,16 +167,6 @@ export class AgentController {
     }
   ) {
     return this.agentService.addItemToCart(req.agentTurn as AgentTurnIdentity | undefined, body);
-  }
-
-  @RequiresTurnToken()
-  @Get('orders/active')
-  @ApiOperation({
-    summary: 'List active orders for the authenticated chat session user',
-    operationId: 'agentforceGetActiveOrders'
-  })
-  async getActiveOrders(@Req() req: any) {
-    return this.agentService.getActiveOrdersForTurn(req.agentTurn as AgentTurnIdentity | undefined);
   }
 
   @RequiresTurnToken()
