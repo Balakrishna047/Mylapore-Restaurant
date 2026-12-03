@@ -109,7 +109,7 @@ export default function Header() {
                 onClick={openCart}
                 className="relative p-2.5 text-foreground hover:text-primary transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-surface cursor-pointer"
                 title="View Cart"
-                aria-label={`View Cart, ${itemCount} items`}
+                aria-label={`View Cart, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`}
               >
                 <ShoppingBag className="w-5 h-5" />
                 {itemCount > 0 && (

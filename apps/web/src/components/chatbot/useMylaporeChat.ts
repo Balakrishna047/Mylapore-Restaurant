@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation } from '@/context/LocationContext';
+import { useCart } from '@/context/CartContext';
 import {
   ChatMessage,
   ChatDisplayBlock,
@@ -12,6 +13,7 @@ import { chatApi, clearChatSessionToken } from './chatApi';
 
 export function useMylaporeChat() {
   const { location } = useLocation();
+  const { refreshCart } = useCart();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -129,6 +131,8 @@ export function useMylaporeChat() {
         };
 
         setMessages((prev) => [...prev, agentMsg]);
+        // Keep header badge and Cart drawer synchronized with backend cart mutations done by the agent.
+        void refreshCart();
       } catch (err: any) {
         console.error('[MylaporeChat] Turn failed:', err);
         setError(err.message || 'Apologies, failed to process your message. Please try again.');
@@ -136,7 +140,7 @@ export function useMylaporeChat() {
         setIsLoading(false);
       }
     },
-    [sessionToken, isLoading, location?.zipCode]
+    [sessionToken, isLoading, location?.zipCode, refreshCart]
   );
 
   const selectCategory = useCallback(

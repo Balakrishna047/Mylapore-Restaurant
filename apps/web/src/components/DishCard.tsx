@@ -227,7 +227,7 @@ export default function DishCard({ dish, viewMode = 'grid' }: DishCardProps) {
 
         {/* Order Count Badge on bottom left */}
         {dish.orderCountBadge && (
-          <div className="absolute bottom-2 left-2 bg-foreground/85 backdrop-blur-xs text-background text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
+          <div className="absolute bottom-2 left-2 bg-stone-900/90 backdrop-blur-sm text-white border border-white/15 text-[9px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm">
             <span className="text-[10px]">📈</span>
             <span>{dish.orderCountBadge}</span>
           </div>

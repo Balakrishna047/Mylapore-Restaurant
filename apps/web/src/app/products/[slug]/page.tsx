@@ -143,7 +143,7 @@ export default function ProductDetailPage() {
                 className="w-full h-full object-cover"
               />
               {dish.orderCountBadge && (
-                <div className="absolute top-4 left-4 bg-foreground/85 backdrop-blur-xs text-background text-xs font-semibold px-3 py-1 rounded-full flex items-center gap-1 shadow-xs">
+                <div className="absolute top-4 left-4 bg-stone-900/90 backdrop-blur-sm text-white border border-white/15 text-xs font-semibold px-3 py-1 rounded-full flex items-center gap-1 shadow-sm">
                   <span>📈</span>
                   <span>{dish.orderCountBadge}</span>
                 </div>

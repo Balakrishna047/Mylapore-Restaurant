@@ -118,7 +118,7 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails 
                 <span className="w-3.5 h-3.5 border-2 border-white/60 border-t-white rounded-full animate-spin" />
               ) : (
                 <>
-                  <Plus className="w-3.5 h-3.5" /> + Add
+                  <Plus className="w-3.5 h-3.5" /> Add
                 </>
               )}
             </button>

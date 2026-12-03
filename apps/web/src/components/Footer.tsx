@@ -100,7 +100,7 @@ export default function Footer() {
             </h4>
             <div className="space-y-1 text-xs">
               <p className="font-medium text-foreground">Monday – Sunday</p>
-              <p className="text-muted-foreground">10:00 AM – 8:30 PM PST</p>
+              <p className="text-muted-foreground">11:00 AM – 10:00 PM PST</p>
               <p className="pt-2 text-[11px] text-accent font-semibold">Same-Day & Scheduled Delivery Available</p>
             </div>
           </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useRef, useEffect } from 'react';
+import Link from 'next/link';
 import { User, AlertCircle, RefreshCw, CheckCircle2 } from 'lucide-react';
 import {
   ChatMessage,
@@ -23,9 +24,14 @@ interface ChatMessageListProps {
 }
 
 function renderInlineMarkdown(text: string, isAgent: boolean): React.ReactNode[] {
-  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(\/[^\s)]+\)|(?:^|(?<=[\s(:]))\/(?:checkout|orders|support|menu|auth\/(?:login|register)|products\/[a-z0-9-]+|category\/[a-z0-9-]+)\b)/gi;
   const parts = text.split(tokenRegex);
+  const linkClass = isAgent
+    ? 'underline font-semibold text-primary hover:text-primary-dark'
+    : 'underline font-semibold text-white hover:text-amber-100';
+
   return parts.map((part, idx) => {
+    if (!part) return null;
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-semibold">
@@ -34,6 +40,14 @@ function renderInlineMarkdown(text: string, isAgent: boolean): React.ReactNode[]
       );
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      const inner = part.slice(1, -1);
+      if (/^\/(?:checkout|orders|support|menu|auth\/(?:login|register)|products\/[a-z0-9-]+|category\/[a-z0-9-]+)$/i.test(inner)) {
+        return (
+          <Link key={idx} href={inner} className={linkClass}>
+            {inner}
+          </Link>
+        );
+      }
       return (
         <code
           key={idx}
@@ -41,8 +55,23 @@ function renderInlineMarkdown(text: string, isAgent: boolean): React.ReactNode[]
             isAgent ? 'bg-amber-50 text-amber-900 border border-amber-200/70' : 'bg-white/20 text-white'
           }`}
         >
-          {part.slice(1, -1)}
+          {inner}
         </code>
+      );
+    }
+    const mdLinkMatch = part.match(/^\[([^\]]+)\]\((\/[^\s)]+)\)$/);
+    if (mdLinkMatch) {
+      return (
+        <Link key={idx} href={mdLinkMatch[2]} className={linkClass}>
+          {mdLinkMatch[1]}
+        </Link>
+      );
+    }
+    if (/^\/(?:checkout|orders|support|menu|auth\/(?:login|register)|products\/[a-z0-9-]+|category\/[a-z0-9-]+)$/i.test(part)) {
+      return (
+        <Link key={idx} href={part} className={linkClass}>
+          {part}
+        </Link>
       );
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;
