@@ -151,6 +151,24 @@ export interface TurnResponse {
     agentId: string | null;
   } | null;
   displayBlocks: ChatDisplayBlock[];
+  executiveConnected?: boolean;
+  executiveConversationId?: string | null;
+}
+
+export interface ExecutiveConnectResponse {
+  connected: boolean;
+  conversationId: string | null;
+  channel: string;
+  queue: string;
+  message: string;
+}
+
+export interface ExecutiveEntry {
+  id: string;
+  senderRole: 'CUSTOMER' | 'EXECUTIVE' | 'SYSTEM';
+  senderName: string;
+  text: string;
+  timestamp: number;
 }
 
 export const chatApi = {
@@ -211,5 +229,50 @@ export const chatApi = {
     return requestWithRetry<MenuItemCardData[]>(`/chat/simple-menu/items?${params.toString()}`, {
       method: 'GET'
     });
+  },
+
+  async connectExecutive(
+    sessionToken: string,
+    payload?: { reason?: string; caseNumber?: string }
+  ): Promise<ExecutiveConnectResponse> {
+    return requestWithRetry<ExecutiveConnectResponse>('/chat/executive/connect', {
+      method: 'POST',
+      headers: { 'x-chat-session-token': sessionToken },
+      body: JSON.stringify(payload || {})
+    });
+  },
+
+  async sendExecutiveMessage(message: string, sessionToken: string): Promise<{ sent: boolean; entryId?: string }> {
+    return postNonIdempotentTurn<{ sent: boolean; entryId?: string }>('/chat/executive/message', {
+      method: 'POST',
+      headers: { 'x-chat-session-token': sessionToken },
+      body: JSON.stringify({ message })
+    });
+  },
+
+  async getExecutiveMessages(
+    sessionToken: string,
+    after = 0
+  ): Promise<{ connected: boolean; conversationId: string | null; entries: ExecutiveEntry[] }> {
+    return requestWithRetry<{ connected: boolean; conversationId: string | null; entries: ExecutiveEntry[] }>(
+      `/chat/executive/messages?after=${encodeURIComponent(String(after))}`,
+      {
+        method: 'GET',
+        headers: { 'x-chat-session-token': sessionToken }
+      },
+      0
+    );
+  },
+
+  async disconnectExecutive(sessionToken: string): Promise<{ closed: boolean }> {
+    return requestWithRetry<{ closed: boolean }>(
+      '/chat/executive/disconnect',
+      {
+        method: 'POST',
+        headers: { 'x-chat-session-token': sessionToken },
+        body: JSON.stringify({})
+      },
+      0
+    );
   }
 };

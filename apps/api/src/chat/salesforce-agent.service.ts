@@ -23,6 +23,8 @@ export interface AgentReply {
   text: string;
   /** Raw action results from the Agent API response when it exposes them (used to build dish cards). */
   actionResults: unknown[];
+  /** True when Agentforce emitted an Escalate message (HumanEscalation / transfer to executive). */
+  escalateRequested?: boolean;
 }
 
 const SESSION_MAX_AGE_MS = 25 * 60 * 1000;
@@ -234,7 +236,7 @@ export class SalesforceAgentService {
         return null;
       }
       const actionResults = messages.flatMap((m) => (Array.isArray(m?.result) ? m.result : []));
-      return { text, actionResults };
+      return { text, actionResults, escalateRequested: hasEscalate };
     } catch (err: any) {
       if (touchedSessionState) {
         await this.clearAgentSession(ctx.sessionToken);

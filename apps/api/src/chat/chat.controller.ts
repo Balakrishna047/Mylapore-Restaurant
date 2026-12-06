@@ -121,4 +121,58 @@ export class ChatController {
   ) {
     return this.chatService.getSimpleMenuItems(categorySlug, query);
   }
+
+  @Post('executive/connect')
+  @ApiOperation({
+    summary: 'Connect an active chat session to a live customer executive via Salesforce Enhanced Chat (MIAW)',
+    operationId: 'chatConnectExecutive'
+  })
+  @ApiHeader({ name: 'x-chat-session-token', required: true, description: 'Active session token' })
+  async connectExecutive(
+    @Headers('x-chat-session-token') sessionToken: string,
+    @Body() body?: { reason?: string; caseNumber?: string }
+  ) {
+    if (!sessionToken) throw new BadRequestException('Header x-chat-session-token is required');
+    return this.chatService.connectExecutive(sessionToken, body);
+  }
+
+  @Post('executive/message')
+  @ApiOperation({
+    summary: 'Send a customer message to the active Salesforce Enhanced Chat executive session',
+    operationId: 'chatSendExecutiveMessage'
+  })
+  @ApiHeader({ name: 'x-chat-session-token', required: true, description: 'Active session token' })
+  async sendExecutiveMessage(
+    @Headers('x-chat-session-token') sessionToken: string,
+    @Body() body: ExecuteTurnDto
+  ) {
+    if (!sessionToken) throw new BadRequestException('Header x-chat-session-token is required');
+    return this.chatService.sendExecutiveMessage(sessionToken, body.message);
+  }
+
+  @Get('executive/messages')
+  @ApiOperation({
+    summary: 'Poll live replies from the Salesforce Service Console customer executive',
+    operationId: 'chatGetExecutiveMessages'
+  })
+  @ApiHeader({ name: 'x-chat-session-token', required: true, description: 'Active session token' })
+  async getExecutiveMessages(
+    @Headers('x-chat-session-token') sessionToken: string,
+    @Query('after') after?: string
+  ) {
+    if (!sessionToken) throw new BadRequestException('Header x-chat-session-token is required');
+    const afterTs = after ? Number(after) || 0 : 0;
+    return this.chatService.getExecutiveMessages(sessionToken, afterTs);
+  }
+
+  @Post('executive/disconnect')
+  @ApiOperation({
+    summary: 'Close the active Salesforce Enhanced Chat executive session and return to AI Concierge',
+    operationId: 'chatDisconnectExecutive'
+  })
+  @ApiHeader({ name: 'x-chat-session-token', required: true, description: 'Active session token' })
+  async disconnectExecutive(@Headers('x-chat-session-token') sessionToken: string) {
+    if (!sessionToken) throw new BadRequestException('Header x-chat-session-token is required');
+    return this.chatService.disconnectExecutive(sessionToken);
+  }
 }

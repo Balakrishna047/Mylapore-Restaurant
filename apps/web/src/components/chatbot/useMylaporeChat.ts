@@ -22,8 +22,13 @@ export function useMylaporeChat() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedItemDetail, setSelectedItemDetail] = useState<MenuItemDetailData | null>(null);
+  const [isExecutiveMode, setIsExecutiveMode] = useState(false);
+  const [isConnectingExecutive, setIsConnectingExecutive] = useState(false);
+  const [executiveConversationId, setExecutiveConversationId] = useState<string | null>(null);
 
   const initAttemptedRef = useRef(false);
+  const seenExecEntryIdsRef = useRef<Set<string>>(new Set());
+  const lastExecTsRef = useRef<number>(0);
 
   const initSession = useCallback(async () => {
     setIsLoading(true);
@@ -94,6 +99,14 @@ export function useMylaporeChat() {
           setSessionId(sessionData.sessionId);
         }
 
+        if (isExecutiveMode) {
+          const execSend = await chatApi.sendExecutiveMessage(trimmed, currentToken);
+          if (execSend.entryId) {
+            seenExecEntryIdsRef.current.add(execSend.entryId);
+          }
+          return;
+        }
+
         let turnResult;
         try {
           turnResult = await chatApi.sendTurn(trimmed, currentToken);
@@ -133,6 +146,23 @@ export function useMylaporeChat() {
         setMessages((prev) => [...prev, agentMsg]);
         // Keep header badge and Cart drawer synchronized with backend cart mutations done by the agent.
         void refreshCart();
+
+        if (turnResult.executiveConnected && turnResult.executiveConversationId) {
+          setIsExecutiveMode(true);
+          setExecutiveConversationId(turnResult.executiveConversationId);
+          lastExecTsRef.current = 0;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `exec-connected-${Date.now()}`,
+              sender: 'system',
+              senderName: 'Mylapore Support Queue',
+              text: 'Connected to Salesforce Enhanced Chat (`Mylapore Support Queue`). A live customer executive will join you here shortly.',
+              timestamp: new Date(),
+              executionMode: 'ENHANCED_CHAT'
+            }
+          ]);
+        }
       } catch (err: any) {
         console.error('[MylaporeChat] Turn failed:', err);
         setError(err.message || 'Apologies, failed to process your message. Please try again.');
@@ -140,8 +170,115 @@ export function useMylaporeChat() {
         setIsLoading(false);
       }
     },
-    [sessionToken, isLoading, location?.zipCode, refreshCart]
+    [sessionToken, isLoading, location?.zipCode, refreshCart, isExecutiveMode]
   );
+
+  const connectExecutive = useCallback(
+    async (reason?: string, caseNumber?: string) => {
+      if (isConnectingExecutive || isExecutiveMode) return;
+      setIsConnectingExecutive(true);
+      setError(null);
+      try {
+        let currentToken = sessionToken;
+        const outletId = location?.zipCode ? `outlet-${location.zipCode}` : 'outlet-mylapore-001';
+        if (!currentToken) {
+          const sessionData = await chatApi.initSession(outletId);
+          currentToken = sessionData.sessionToken;
+          setSessionToken(currentToken);
+          setSessionId(sessionData.sessionId);
+        }
+        const res = await chatApi.connectExecutive(currentToken, { reason, caseNumber });
+        if (res.connected) {
+          setIsExecutiveMode(true);
+          setExecutiveConversationId(res.conversationId);
+          lastExecTsRef.current = 0;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `exec-join-${Date.now()}`,
+              sender: 'system',
+              senderName: 'Mylapore Support Queue',
+              text: res.message,
+              timestamp: new Date(),
+              executionMode: 'ENHANCED_CHAT'
+            }
+          ]);
+        } else {
+          setError(res.message);
+        }
+      } catch (err: any) {
+        setError(err?.message || 'Unable to connect to a customer executive right now.');
+      } finally {
+        setIsConnectingExecutive(false);
+      }
+    },
+    [isConnectingExecutive, isExecutiveMode, sessionToken, location?.zipCode]
+  );
+
+  const disconnectExecutive = useCallback(async () => {
+    if (sessionToken) {
+      await chatApi.disconnectExecutive(sessionToken).catch(() => {});
+    }
+    setIsExecutiveMode(false);
+    setExecutiveConversationId(null);
+    seenExecEntryIdsRef.current.clear();
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `exec-end-${Date.now()}`,
+        sender: 'system',
+        senderName: 'Mylapore Concierge',
+        text: 'Ended live executive chat and returned to Mylapore Concierge AI.',
+        timestamp: new Date(),
+        executionMode: 'AGENTFORCE'
+      }
+    ]);
+  }, [sessionToken]);
+
+  useEffect(() => {
+    if (!isExecutiveMode || !sessionToken) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await chatApi.getExecutiveMessages(sessionToken, lastExecTsRef.current);
+        if (cancelled) return;
+        if (!res.connected) {
+          setIsExecutiveMode(false);
+          setExecutiveConversationId(null);
+          return;
+        }
+        const fresh = (res.entries || []).filter((entry) => {
+          if (seenExecEntryIdsRef.current.has(entry.id)) return false;
+          if (entry.senderRole === 'CUSTOMER') return false;
+          return true;
+        });
+        if (fresh.length > 0) {
+          for (const e of fresh) {
+            seenExecEntryIdsRef.current.add(e.id);
+            if (e.timestamp > lastExecTsRef.current) lastExecTsRef.current = e.timestamp;
+          }
+          setMessages((prev) => [
+            ...prev,
+            ...fresh.map((e) => ({
+              id: `miaw-${e.id}`,
+              sender: (e.senderRole === 'EXECUTIVE' ? 'executive' : 'system') as 'executive' | 'system',
+              senderName: e.senderName,
+              text: e.text,
+              timestamp: new Date(e.timestamp || Date.now()),
+              executionMode: 'ENHANCED_CHAT' as const
+            }))
+          ]);
+        }
+      } catch {
+        /* retry on next poll */
+      }
+    };
+    const timer = setInterval(poll, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isExecutiveMode, sessionToken]);
 
   const selectCategory = useCallback(
     (categorySlug: string, categoryName: string) => {
@@ -158,6 +295,13 @@ export function useMylaporeChat() {
   );
 
   const resetChat = useCallback(async () => {
+    if (isExecutiveMode && sessionToken) {
+      await chatApi.disconnectExecutive(sessionToken).catch(() => {});
+    }
+    setIsExecutiveMode(false);
+    setExecutiveConversationId(null);
+    seenExecEntryIdsRef.current.clear();
+    lastExecTsRef.current = 0;
     clearChatSessionToken();
     setSessionToken(null);
     setSessionId(null);
@@ -165,7 +309,7 @@ export function useMylaporeChat() {
     setError(null);
     setSelectedItemDetail(null);
     await initSession();
-  }, [initSession]);
+  }, [initSession, isExecutiveMode, sessionToken]);
 
   return {
     isOpen,
@@ -176,6 +320,9 @@ export function useMylaporeChat() {
     isLoading,
     error,
     selectedItemDetail,
+    isExecutiveMode,
+    isConnectingExecutive,
+    executiveConversationId,
     openChat,
     closeChat,
     toggleMinimize,
@@ -183,6 +330,8 @@ export function useMylaporeChat() {
     selectCategory,
     viewItemDetail,
     setSelectedItemDetail,
+    connectExecutive,
+    disconnectExecutive,
     resetChat
   };
 }

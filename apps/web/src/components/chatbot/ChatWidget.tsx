@@ -16,6 +16,8 @@ export const ChatWidget: React.FC = () => {
     isLoading,
     error,
     selectedItemDetail,
+    isExecutiveMode,
+    isConnectingExecutive,
     openChat,
     closeChat,
     toggleMinimize,
@@ -23,6 +25,8 @@ export const ChatWidget: React.FC = () => {
     selectCategory,
     viewItemDetail,
     setSelectedItemDetail,
+    connectExecutive,
+    disconnectExecutive,
     resetChat
   } = useMylaporeChat();
 
@@ -96,6 +100,10 @@ export const ChatWidget: React.FC = () => {
             onMinimize={toggleMinimize}
             onReset={resetChat}
             isMinimized={isMinimized}
+            isExecutiveMode={isExecutiveMode}
+            isConnectingExecutive={isConnectingExecutive}
+            onConnectExecutive={() => void connectExecutive()}
+            onDisconnectExecutive={() => void disconnectExecutive()}
           />
 
           {!isMinimized && (
@@ -110,6 +118,9 @@ export const ChatWidget: React.FC = () => {
                 onSelectDetailBlock={(detail) => setSelectedItemDetail(detail)}
                 onSelectPrompt={(prompt) => sendMessage(prompt)}
                 onResetChat={resetChat}
+                isExecutiveMode={isExecutiveMode}
+                isConnectingExecutive={isConnectingExecutive}
+                onConnectExecutive={(reason, caseNumber) => void connectExecutive(reason, caseNumber)}
               />
 
               {/* Chat Input & Quick Chips */}

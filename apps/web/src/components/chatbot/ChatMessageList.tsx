@@ -2,7 +2,7 @@
 
 import React, { useRef, useEffect } from 'react';
 import Link from 'next/link';
-import { User, AlertCircle, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { User, AlertCircle, RefreshCw, CheckCircle2, Headphones } from 'lucide-react';
 import {
   ChatMessage,
   MenuItemCardData,
@@ -21,6 +21,9 @@ interface ChatMessageListProps {
   onSelectDetailBlock: (detail: MenuItemDetailData) => void;
   onSelectPrompt: (promptText: string) => void;
   onResetChat: () => void;
+  isExecutiveMode?: boolean;
+  isConnectingExecutive?: boolean;
+  onConnectExecutive?: (reason?: string, caseNumber?: string) => void;
 }
 
 function renderInlineMarkdown(text: string, isAgent: boolean): React.ReactNode[] {
@@ -149,7 +152,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onViewItemDetail,
   onSelectDetailBlock,
   onSelectPrompt,
-  onResetChat
+  onResetChat,
+  isExecutiveMode = false,
+  isConnectingExecutive = false,
+  onConnectExecutive
 }) => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [openProofIds, setOpenProofIds] = React.useState<Set<string>>(new Set());
@@ -182,26 +188,67 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
       {/* Message History */}
       {messages.map((msg) => {
-        const isAgent = msg.sender === 'agent';
+        if (msg.sender === 'system') {
+          return (
+            <div key={msg.id} className="flex justify-center my-1">
+              <div className="px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-medium text-center max-w-[92%]">
+                <FormattedMessageText text={msg.text} isAgent={true} />
+              </div>
+            </div>
+          );
+        }
+
+        const isExecutive = msg.sender === 'executive';
+        const isInbound = msg.sender === 'agent' || isExecutive;
+        const caseMatch = msg.sender === 'agent' ? msg.text.match(/\b(0\d{7})\b/) : null;
         return (
           <div
             key={msg.id}
-            className={`flex flex-col ${isAgent ? 'items-start' : 'items-end'}`}
+            className={`flex flex-col ${isInbound ? 'items-start' : 'items-end'}`}
           >
             <div className="flex items-start gap-2 max-w-[90%]">
-              {isAgent && (
-                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-700 to-primary text-white flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 mt-0.5">
-                  🛕
+              {isInbound && (
+                <div
+                  className={`w-8 h-8 rounded-full text-white flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 mt-0.5 ${
+                    isExecutive
+                      ? 'bg-gradient-to-tr from-emerald-700 to-teal-600'
+                      : 'bg-gradient-to-tr from-amber-700 to-primary'
+                  }`}
+                >
+                  {isExecutive ? <Headphones className="w-4 h-4 text-white" /> : '🛕'}
                 </div>
               )}
               <div
                 className={`p-3 rounded-2xl text-xs sm:text-sm leading-relaxed ${
-                  isAgent
+                  isExecutive
+                    ? 'bg-emerald-50 text-stone-900 border border-emerald-300 shadow-xs rounded-tl-sm'
+                    : isInbound
                     ? 'bg-white text-stone-900 border border-amber-200/80 shadow-xs rounded-tl-sm'
                     : 'bg-primary text-white shadow-xs rounded-tr-sm'
                 }`}
               >
-                <FormattedMessageText text={msg.text} isAgent={isAgent} />
+                {isExecutive && (
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 mb-1">
+                    {msg.senderName || 'Mylapore Customer Executive'}
+                  </p>
+                )}
+                <FormattedMessageText text={msg.text} isAgent={isInbound} />
+
+                {caseMatch && !isExecutiveMode && onConnectExecutive && (
+                  <div className="mt-2.5 pt-2 border-t border-amber-200/70">
+                    <button
+                      type="button"
+                      disabled={isConnectingExecutive}
+                      onClick={() => onConnectExecutive(`Live support follow-up for Case ${caseMatch[1]}`, caseMatch[1])}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-[11px] font-bold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Headphones className="w-3.5 h-3.5" />
+                      <span>
+                        {isConnectingExecutive ? 'Connecting...' : 'Connect with Customer Executive'}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Render verified Display Blocks */}
                 {msg.displayBlocks && msg.displayBlocks.length > 0 && (
@@ -255,7 +302,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </div>
                 )}
               </div>
-              {!isAgent && (
+              {!isInbound && (
                 <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary to-amber-700 text-white flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 mt-0.5">
                   <User className="w-4 h-4 text-white" />
                 </div>
@@ -265,18 +312,24 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             {/* Verification Metadata Pill & Proof Drawer for Testing */}
             <div className="flex flex-col gap-1 mt-1.5 px-10 w-full">
               <div className="flex flex-wrap items-center gap-1.5">
-                {isAgent && msg.executionMode === 'AGENTFORCE' && (
+                {isExecutive && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300/80 px-2 py-0.5 rounded-full shadow-2xs">
+                    <Headphones className="w-3 h-3 text-emerald-600" />
+                    Salesforce Enhanced Chat • Live Executive
+                  </span>
+                )}
+                {msg.sender === 'agent' && msg.executionMode === 'AGENTFORCE' && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300/80 px-2 py-0.5 rounded-full shadow-2xs">
                     <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                     Answered by Salesforce AI Agent
                   </span>
                 )}
-                {isAgent && msg.executionMode !== 'AGENTFORCE' && (
+                {msg.sender === 'agent' && msg.executionMode !== 'AGENTFORCE' && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-stone-700 bg-stone-100 border border-stone-300 px-2 py-0.5 rounded-full shadow-2xs">
                     Answered by menu assistant (no AI)
                   </span>
                 )}
-                {isAgent && msg.executionMode === 'AGENTFORCE' && msg.agentProof && (
+                {msg.sender === 'agent' && msg.executionMode === 'AGENTFORCE' && msg.agentProof && (
                   <button
                     type="button"
                     onClick={() => toggleProof(msg.id)}
@@ -294,7 +347,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
               </div>
 
               {/* Expandable Agentforce Proof Card */}
-              {isAgent && msg.executionMode === 'AGENTFORCE' && msg.agentProof && openProofIds.has(msg.id) && (
+              {msg.sender === 'agent' && msg.executionMode === 'AGENTFORCE' && msg.agentProof && openProofIds.has(msg.id) && (
                 <div className="p-3.5 rounded-xl bg-amber-50/95 border border-amber-300 text-[11px] text-stone-800 space-y-1.5 font-mono shadow-md mt-1.5 max-w-[95%] animate-in fade-in duration-150">
                   <div className="flex items-center justify-between text-amber-900 font-bold border-b border-amber-200/80 pb-1.5">
                     <span className="flex items-center gap-1">⚡ AGENTFORCE RESPONSE DETAILS</span>

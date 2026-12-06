@@ -2,12 +2,14 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  Logger
+  Logger,
+  Optional
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DisplayBlockService } from './display-block.service';
 import { SessionLockGuard } from './session-lock.guard';
 import { SalesforceAgentService } from './salesforce-agent.service';
+import { SalesforceEnhancedChatService } from './salesforce-enhanced-chat.service';
 import { SalesforceAdapter } from '../integrations/salesforce.adapter';
 import { PolicyService, POLICY_KEYS } from '../policy/policy.service';
 import { isAcceptableGuestToken, newGuestToken } from '../cart/cart-token';
@@ -19,6 +21,7 @@ interface TurnResult {
   agentText: string;
   blocks: any[];
   executionMode: ExecutionMode;
+  escalateRequested?: boolean;
 }
 
 const TURN_DEADLINE_MS = 24_000;
@@ -33,7 +36,8 @@ export class ChatService {
     private displayBlockService: DisplayBlockService,
     private policyService: PolicyService,
     private agentService: SalesforceAgentService,
-    private salesforceAdapter: SalesforceAdapter
+    private salesforceAdapter: SalesforceAdapter,
+    @Optional() private enhancedChatService?: SalesforceEnhancedChatService
   ) {
     // Must be identical on every instance; a random per-process secret would break multi-instance turns.
     const secret = process.env.CHAT_HMAC_SECRET;
@@ -241,6 +245,25 @@ export class ChatService {
       });
       openTurnId = null;
 
+      let executiveConnected = false;
+      let executiveConversationId: string | null = null;
+      if (result.escalateRequested && this.enhancedChatService?.isConfigured()) {
+        const caseMatch = result.agentText.match(/\b(0\d{7})\b/);
+        const handoff = await this.enhancedChatService
+          .startExecutiveSession(session.id, {
+            customerName: session.user?.name ?? null,
+            customerEmail: session.user?.email ?? null,
+            caseNumber: caseMatch?.[1] || null,
+            reason: userQuery,
+            summary: result.agentText
+          })
+          .catch(() => null);
+        if (handoff?.connected) {
+          executiveConnected = true;
+          executiveConversationId = handoff.conversationId;
+        }
+      }
+
       return {
         turnId: createdTurn.id,
         turnNumber,
@@ -251,7 +274,9 @@ export class ChatService {
           result.executionMode === 'AGENTFORCE'
             ? { source: 'Salesforce Einstein AI Agent API', agentId: process.env.SALESFORCE_AGENT_ID || null }
             : null,
-        displayBlocks: persistedBlocks
+        displayBlocks: persistedBlocks,
+        executiveConnected,
+        executiveConversationId
       };
     } finally {
       if (openTurnId) {
@@ -409,7 +434,12 @@ export class ChatService {
         } else if (/categor|menu|browse|what do you have|recommend/.test(`${q} ${reply.text.toLowerCase()}`)) {
           blocks.push(await this.categoryBlock());
         }
-        return { agentText: reply.text, blocks, executionMode: 'AGENTFORCE' };
+        return {
+          agentText: reply.text,
+          blocks,
+          executionMode: 'AGENTFORCE',
+          escalateRequested: reply.escalateRequested
+        };
       }
     }
 
@@ -739,5 +769,97 @@ export class ChatService {
     }
 
     return this.prisma.menuItem.findMany({ where, include: { category: true } });
+  }
+
+  async connectExecutive(
+    sessionToken: string,
+    body?: { reason?: string; caseNumber?: string }
+  ) {
+    const session = await this.prisma.chatSession.findUnique({
+      where: { sessionToken },
+      include: {
+        user: { select: { id: true, email: true, name: true } },
+        turns: { orderBy: { turnNumber: 'desc' }, take: 4 }
+      }
+    });
+    if (!session) {
+      throw new NotFoundException('Chat session not found. Please initialize a new session.');
+    }
+
+    if (!this.enhancedChatService) {
+      return {
+        connected: false,
+        conversationId: null,
+        channel: 'Mylapore_Enhanced_Chat',
+        queue: 'Mylapore_Support_Queue',
+        message: 'Live customer executive chat is unavailable in this environment.'
+      };
+    }
+
+    const recentSummary = [...(session.turns || [])]
+      .reverse()
+      .map((t: any) => `User: ${t.userQuery}${t.agentText ? `\nBot: ${t.agentText.slice(0, 180)}` : ''}`)
+      .join('\n');
+
+    const res = await this.enhancedChatService.startExecutiveSession(session.id, {
+      customerName: session.user?.name ?? null,
+      customerEmail: session.user?.email ?? null,
+      caseNumber: body?.caseNumber ?? null,
+      reason: body?.reason || 'Customer requested to connect with a live customer executive.',
+      summary: recentSummary || null
+    });
+
+    return {
+      ...res,
+      message: res.connected
+        ? 'Connected to the Mylapore Support Queue via Salesforce Enhanced Chat. A customer executive will join shortly.'
+        : 'Unable to reach live Enhanced Chat queue right now. Please try again or email support@mylaporeexpress.com.'
+    };
+  }
+
+  async sendExecutiveMessage(sessionToken: string, message: string) {
+    const session = await this.prisma.chatSession.findUnique({
+      where: { sessionToken },
+      select: { id: true }
+    });
+    if (!session) {
+      throw new NotFoundException('Chat session not found.');
+    }
+    if (!this.enhancedChatService) {
+      throw new BadRequestException('Enhanced Chat is not configured.');
+    }
+    const res = await this.enhancedChatService.sendCustomerMessage(session.id, message.trim());
+    if (!res.sent) {
+      throw new BadRequestException('No active live customer executive session. Please reconnect first.');
+    }
+    return res;
+  }
+
+  async getExecutiveMessages(sessionToken: string, afterTimestamp = 0) {
+    const session = await this.prisma.chatSession.findUnique({
+      where: { sessionToken },
+      select: { id: true }
+    });
+    if (!session) {
+      throw new NotFoundException('Chat session not found.');
+    }
+    if (!this.enhancedChatService) {
+      return { connected: false, conversationId: null, entries: [] };
+    }
+    return this.enhancedChatService.pollEntries(session.id, afterTimestamp);
+  }
+
+  async disconnectExecutive(sessionToken: string) {
+    const session = await this.prisma.chatSession.findUnique({
+      where: { sessionToken },
+      select: { id: true }
+    });
+    if (!session) {
+      throw new NotFoundException('Chat session not found.');
+    }
+    if (!this.enhancedChatService) {
+      return { closed: true };
+    }
+    return this.enhancedChatService.closeSession(session.id);
   }
 }

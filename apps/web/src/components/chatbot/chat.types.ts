@@ -73,10 +73,11 @@ export interface ChatDisplayBlock {
 
 export interface ChatMessage {
   id: string;
-  sender: 'user' | 'agent';
+  sender: 'user' | 'agent' | 'executive' | 'system';
+  senderName?: string;
   text: string;
   timestamp: Date;
-  executionMode?: 'AGENTFORCE' | 'SIMPLE_MENU';
+  executionMode?: 'AGENTFORCE' | 'SIMPLE_MENU' | 'ENHANCED_CHAT';
   agentProof?: {
     source: string;
     agentId: string | null;

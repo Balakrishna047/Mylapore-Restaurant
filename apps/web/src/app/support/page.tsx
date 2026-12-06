@@ -21,6 +21,7 @@ export default function SupportPage() {
     try {
       setLoading(true);
       const res = await api.createSupportTicket({
+        orderId: orderNumber.trim() || undefined,
         customerName: user ? user.name : 'Customer',
         customerEmail: user ? user.email : 'customer@example.com',
         subject,
@@ -30,6 +31,7 @@ export default function SupportPage() {
       setTicketResult(res);
       setSubject('');
       setDescription('');
+      setOrderNumber('');
     } catch (err: any) {
       alert(err.message || 'Failed to submit support case');
     } finally {
@@ -90,8 +92,9 @@ export default function SupportPage() {
                 <Check className="w-4 h-4 text-emerald-600" />
                 <span>Support Case Logged Successfully!</span>
               </div>
+              <p>Subject: <strong>{ticketResult.subject}</strong></p>
               <p>Reference Ticket ID: <strong>{ticketResult.id}</strong></p>
-              <p>Salesforce Case Reference: <strong>{ticketResult.salesforceCaseId}</strong></p>
+              <p>Salesforce Case Reference: <strong>{ticketResult.salesforceCaseId || 'Pending Sync'}</strong></p>
             </div>
           )}
 
