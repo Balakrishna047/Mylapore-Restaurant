@@ -348,4 +348,48 @@ describe('ChatService (Chat BFF)', () => {
       })
     );
   });
+
+  it('auto-connects Enhanced Chat when Agentforce logs a CaseNumber on a compound executive-connect prompt', async () => {
+    mockPrisma.chatSession.findUnique.mockResolvedValue({
+      id: 'sess-123',
+      sessionToken: 'test-token',
+      status: 'ACTIVE',
+      userId: 'user-1',
+      user: { id: 'user-1', name: 'Meera', email: 'meera@example.com' },
+      turns: []
+    });
+
+    const caseOnlyAgent: any = {
+      isConfigured: () => true,
+      sendTurn: jest.fn().mockResolvedValue({
+        text: 'Your support case 00001047 has been created. Connecting you now.',
+        actionResults: [],
+        escalateRequested: false
+      })
+    };
+    const enhancedChatMock: any = {
+      isConfigured: () => true,
+      startExecutiveSession: jest.fn().mockResolvedValue({
+        connected: true,
+        conversationId: 'conv-miaw-003',
+        channel: 'Mylapore_Enhanced_Chat',
+        queue: 'Mylapore_Support_Queue'
+      })
+    };
+
+    const service = new ChatService(mockPrisma, displayBlockService, policyMock, caseOnlyAgent, adapterMock, enhancedChatMock);
+    const turn = await service.executeTurn('test-token', 'Please create a support case and connect me with a customer executive.');
+
+    expect(turn.agentText).toContain('00001047');
+    expect(turn.executiveConnected).toBe(true);
+    expect(turn.executiveConversationId).toBe('conv-miaw-003');
+    expect(enhancedChatMock.startExecutiveSession).toHaveBeenCalledWith(
+      'sess-123',
+      expect.objectContaining({
+        customerName: 'Meera',
+        customerEmail: 'meera@example.com',
+        caseNumber: '00001047'
+      })
+    );
+  });
 });

@@ -247,8 +247,12 @@ export class ChatService {
 
       let executiveConnected = false;
       let executiveConversationId: string | null = null;
-      if (result.escalateRequested && this.enhancedChatService?.isConfigured()) {
-        const caseMatch = result.agentText.match(/\b(0\d{7})\b/);
+      const caseMatch = result.agentText.match(/\b(0\d{7})\b/);
+      const askedForExecutive =
+        /\b(customer executive|live executive|live agent|human agent|live specialist|human specialist|customer representative|connect (?:me )?(?:with|to)|speak (?:with|to) (?:a |an )?(?:human|executive|agent|representative|manager))\b/i.test(
+          userQuery
+        );
+      if ((result.escalateRequested || (Boolean(caseMatch) && askedForExecutive)) && this.enhancedChatService?.isConfigured()) {
         const handoff = await this.enhancedChatService
           .startExecutiveSession(session.id, {
             customerName: session.user?.name ?? null,
