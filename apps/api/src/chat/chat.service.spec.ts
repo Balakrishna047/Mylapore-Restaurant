@@ -7,7 +7,10 @@ const policyMock: any = {
   contactLine: jest.fn().mockResolvedValue('please email **help@example.test**')
 };
 const agentMock: any = { isConfigured: () => false, sendTurn: jest.fn() };
-const adapterMock: any = { createServiceCase: jest.fn().mockResolvedValue({ salesforceCaseId: null }) };
+const adapterMock: any = {
+  createServiceCase: jest.fn().mockResolvedValue({ salesforceCaseId: null }),
+  linkMessagingSessionToCase: jest.fn().mockResolvedValue(true)
+};
 const makeChat = (prisma: any) => new ChatService(prisma, new DisplayBlockService(prisma), policyMock, agentMock, adapterMock);
 
 describe('ChatService (Chat BFF)', () => {
@@ -331,12 +334,12 @@ describe('ChatService (Chat BFF)', () => {
 
     const service = new ChatService(mockPrisma, displayBlockService, policyMock, agentMock, adapterMock, enhancedChatMock);
     const result = await service.connectExecutive('test-token', {
-      caseNumber: '00001046',
       reason: 'Customer requested live executive'
     });
 
     expect(result.connected).toBe(true);
     expect(result.conversationId).toBe('conv-miaw-002');
+    expect(adapterMock.linkMessagingSessionToCase).toHaveBeenCalledWith('conv-miaw-002', '00001046');
     expect(enhancedChatMock.startExecutiveSession).toHaveBeenCalledWith(
       'sess-123',
       expect.objectContaining({
@@ -383,6 +386,7 @@ describe('ChatService (Chat BFF)', () => {
     expect(turn.agentText).toContain('00001047');
     expect(turn.executiveConnected).toBe(true);
     expect(turn.executiveConversationId).toBe('conv-miaw-003');
+    expect(adapterMock.linkMessagingSessionToCase).toHaveBeenCalledWith('conv-miaw-003', '00001047');
     expect(enhancedChatMock.startExecutiveSession).toHaveBeenCalledWith(
       'sess-123',
       expect.objectContaining({

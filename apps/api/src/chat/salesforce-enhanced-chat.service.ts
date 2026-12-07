@@ -168,24 +168,38 @@ export class SalesforceEnhancedChatService {
       ].filter(Boolean);
 
       const introMessageId = uuidv4();
-      await fetch(`${base}/conversation/${conversationId}/message`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          esDeveloperName,
-          message: {
-            id: introMessageId,
-            messageType: 'StaticContentMessage',
-            staticContent: {
-              formatType: 'Text',
-              text: contextLines.join('\n')
+      const sendIntro = () =>
+        fetch(`${base}/conversation/${conversationId}/message`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            esDeveloperName,
+            message: {
+              id: introMessageId,
+              messageType: 'StaticContentMessage',
+              staticContent: {
+                formatType: 'Text',
+                text: contextLines.join('\n')
+              }
             }
-          }
-        })
-      }).catch((err) => this.logger.warn(`MIAW intro message error: ${err.message}`));
+          })
+        });
+      try {
+        await new Promise((r) => setTimeout(r, 400));
+        let introRes = await sendIntro();
+        if (!introRes.ok) {
+          await new Promise((r) => setTimeout(r, 600));
+          introRes = await sendIntro();
+        }
+        if (!introRes.ok) {
+          this.logger.warn(`MIAW intro message HTTP ${introRes.status}`);
+        }
+      } catch (err: any) {
+        this.logger.warn(`MIAW intro message error: ${err.message}`);
+      }
 
       this.sessions.set(chatSessionId, {
         conversationId,

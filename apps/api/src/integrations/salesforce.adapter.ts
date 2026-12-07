@@ -193,6 +193,84 @@ export class SalesforceAdapter {
     return { salesforceCaseId: null };
   }
 
+  async linkMessagingSessionToCase(conversationIdentifier: string, caseNumber: string): Promise<boolean> {
+    if (!this.isEnabled) return false;
+    const safeConvId = String(conversationIdentifier || '').trim();
+    const safeCaseNum = String(caseNumber || '').trim();
+    if (!/^[a-f0-9-]{8,64}$/i.test(safeConvId) || !/^\d{5,12}$/.test(safeCaseNum)) {
+      return false;
+    }
+
+    const instanceUrl = process.env.SALESFORCE_INSTANCE_URL?.replace(/\/+$/, '');
+    let token = await this.getOAuthToken();
+    if (!instanceUrl || !token) return false;
+
+    const sfFetch = async (path: string, init?: RequestInit): Promise<Response> => {
+      let res = await fetch(`${instanceUrl}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          ...(init?.headers || {})
+        }
+      });
+      if (res.status === 401) {
+        token = await this.getOAuthToken(true);
+        if (token) {
+          res = await fetch(`${instanceUrl}${path}`, {
+            ...init,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              ...(init?.headers || {})
+            }
+          });
+        }
+      }
+      return res;
+    };
+
+    try {
+      const caseQuery = encodeURIComponent(
+        `SELECT Id FROM Case WHERE CaseNumber = '${safeCaseNum}' LIMIT 1`
+      );
+      const caseRes = await sfFetch(`/services/data/v62.0/query/?q=${caseQuery}`);
+      if (!caseRes.ok) return false;
+      const caseJson: any = await caseRes.json();
+      const caseId = caseJson?.records?.[0]?.Id;
+      if (!caseId) return false;
+
+      const msQuery = encodeURIComponent(
+        `SELECT Id, CaseId FROM MessagingSession WHERE Conversation.ConversationIdentifier = '${safeConvId}' LIMIT 1`
+      );
+      for (const delayMs of [1500, 2000, 2500]) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        const msRes = await sfFetch(`/services/data/v62.0/query/?q=${msQuery}`);
+        if (!msRes.ok) continue;
+        const msJson: any = await msRes.json();
+        const msRow = msJson?.records?.[0];
+        if (!msRow?.Id) continue;
+        if (msRow.CaseId === caseId) return true;
+
+        const patchRes = await sfFetch(
+          `/services/data/v62.0/sobjects/MessagingSession/${msRow.Id}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ CaseId: caseId })
+          }
+        );
+        if (patchRes.ok) {
+          this.logger.log(`Linked MessagingSession ${msRow.Id} -> Case ${safeCaseNum} (${caseId})`);
+          return true;
+        }
+        return false;
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to link MessagingSession ${safeConvId} to Case ${safeCaseNum}: ${err.message}`);
+    }
+    return false;
+  }
+
   async syncAgentInteraction(data: {
     interactionId: string;
     intent: string;

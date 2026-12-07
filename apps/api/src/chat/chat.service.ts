@@ -265,6 +265,11 @@ export class ChatService {
         if (handoff?.connected) {
           executiveConnected = true;
           executiveConversationId = handoff.conversationId;
+          if (caseMatch?.[1] && executiveConversationId) {
+            void this.salesforceAdapter
+              .linkMessagingSessionToCase?.(executiveConversationId, caseMatch[1])
+              ?.catch(() => {});
+          }
         }
       }
 
@@ -805,13 +810,24 @@ export class ChatService {
       .map((t: any) => `User: ${t.userQuery}${t.agentText ? `\nBot: ${t.agentText.slice(0, 180)}` : ''}`)
       .join('\n');
 
+    const inferredCase =
+      body?.caseNumber ||
+      recentSummary.match(/\b(0\d{7})\b/)?.[1] ||
+      null;
+
     const res = await this.enhancedChatService.startExecutiveSession(session.id, {
       customerName: session.user?.name ?? null,
       customerEmail: session.user?.email ?? null,
-      caseNumber: body?.caseNumber ?? null,
+      caseNumber: inferredCase,
       reason: body?.reason || 'Customer requested to connect with a live customer executive.',
       summary: recentSummary || null
     });
+
+    if (res.connected && res.conversationId && inferredCase) {
+      void this.salesforceAdapter
+        .linkMessagingSessionToCase?.(res.conversationId, inferredCase)
+        ?.catch(() => {});
+    }
 
     return {
       ...res,
