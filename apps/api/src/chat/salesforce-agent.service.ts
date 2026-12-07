@@ -229,7 +229,7 @@ export class SalesforceAgentService {
       const hasEscalate = messages.some((m) => String(m?.type || '').toLowerCase() === 'escalate');
       if (!text && hasEscalate) {
         text =
-          'I have escalated your request to a Mylapore Express support specialist. If a live representative does not connect right away here, I can also open a priority support case for you or you can email support@mylaporeexpress.com.';
+          'I have escalated your request to our support team. If a live representative does not connect right away here, I can log a priority support case for you right now or you can submit one on the Support page.';
       }
       if (!text) {
         await this.clearAgentSession(ctx.sessionToken);

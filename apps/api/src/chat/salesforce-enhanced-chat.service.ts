@@ -32,21 +32,23 @@ export class SalesforceEnhancedChatService {
 
   isConfigured(): boolean {
     if (process.env.SALESFORCE_MIAW_ENABLED === 'false') return false;
-    return (
-      process.env.SALESFORCE_ENABLED === 'true' ||
-      process.env.SALESFORCE_MIAW_ENABLED === 'true'
-    );
+    if (
+      process.env.SALESFORCE_ENABLED !== 'true' &&
+      process.env.SALESFORCE_MIAW_ENABLED !== 'true'
+    ) {
+      return false;
+    }
+    const { scrtUrl, orgId, esDeveloperName } = this.getConfig();
+    return Boolean(scrtUrl && orgId && esDeveloperName);
   }
 
   private getConfig() {
-    const scrtUrl = (
-      process.env.SALESFORCE_MIAW_SCRT_URL ||
-      'https://orgfarm-aa5be92666-dev-ed.develop.my.salesforce-scrt.com'
-    ).replace(/\/+$/, '');
-    const orgId = process.env.SALESFORCE_MIAW_ORG_ID || '00DgK00000fMxxtUAC';
-    const esDeveloperName =
-      process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME || 'Mylapore_Enhanced_Chat_API';
-    return { scrtUrl, orgId, esDeveloperName };
+    const scrtUrl = (process.env.SALESFORCE_MIAW_SCRT_URL || '').trim().replace(/\/+$/, '');
+    const orgId = (process.env.SALESFORCE_MIAW_ORG_ID || '').trim();
+    const esDeveloperName = (process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME || '').trim();
+    const channelName = (process.env.SALESFORCE_MIAW_CHANNEL_NAME || 'Enhanced Chat').trim();
+    const queueName = (process.env.SALESFORCE_MIAW_QUEUE_NAME || 'Support Queue').trim();
+    return { scrtUrl, orgId, esDeveloperName, channelName, queueName };
   }
 
   private pruneExpired() {
@@ -83,13 +85,15 @@ export class SalesforceEnhancedChatService {
   }> {
     this.pruneExpired();
 
+    const { scrtUrl, orgId, esDeveloperName, channelName, queueName } = this.getConfig();
+
     const existing = this.sessions.get(chatSessionId);
     if (existing && this.hasActiveSession(chatSessionId)) {
       return {
         connected: true,
         conversationId: existing.conversationId,
-        channel: 'Mylapore_Enhanced_Chat',
-        queue: 'Mylapore_Support_Queue'
+        channel: channelName,
+        queue: queueName
       };
     }
 
@@ -97,12 +101,11 @@ export class SalesforceEnhancedChatService {
       return {
         connected: false,
         conversationId: null,
-        channel: 'Mylapore_Enhanced_Chat',
-        queue: 'Mylapore_Support_Queue'
+        channel: channelName,
+        queue: queueName
       };
     }
 
-    const { scrtUrl, orgId, esDeveloperName } = this.getConfig();
     const base = `${scrtUrl}/iamessage/api/v2`;
 
     try {
@@ -121,8 +124,8 @@ export class SalesforceEnhancedChatService {
         return {
           connected: false,
           conversationId: null,
-          channel: 'Mylapore_Enhanced_Chat',
-          queue: 'Mylapore_Support_Queue'
+          channel: channelName,
+          queue: queueName
         };
       }
       const tokenData: any = await tokenRes.json();
@@ -131,8 +134,8 @@ export class SalesforceEnhancedChatService {
         return {
           connected: false,
           conversationId: null,
-          channel: 'Mylapore_Enhanced_Chat',
-          queue: 'Mylapore_Support_Queue'
+          channel: channelName,
+          queue: queueName
         };
       }
 
@@ -153,8 +156,8 @@ export class SalesforceEnhancedChatService {
         return {
           connected: false,
           conversationId: null,
-          channel: 'Mylapore_Enhanced_Chat',
-          queue: 'Mylapore_Support_Queue'
+          channel: channelName,
+          queue: queueName
         };
       }
 
@@ -212,16 +215,16 @@ export class SalesforceEnhancedChatService {
       return {
         connected: true,
         conversationId,
-        channel: 'Mylapore_Enhanced_Chat',
-        queue: 'Mylapore_Support_Queue'
+        channel: channelName,
+        queue: queueName
       };
     } catch (err: any) {
       this.logger.warn(`MIAW startExecutiveSession failed: ${err.message}`);
       return {
         connected: false,
         conversationId: null,
-        channel: 'Mylapore_Enhanced_Chat',
-        queue: 'Mylapore_Support_Queue'
+        channel: channelName,
+        queue: queueName
       };
     }
   }
@@ -334,7 +337,7 @@ export class SalesforceEnhancedChatService {
             parsed.push({
               id: `${id}-join`,
               senderRole: 'SYSTEM',
-              senderName: 'Mylapore Support Queue',
+              senderName: this.getConfig().queueName,
               text: `${name} has joined the chat.`,
               timestamp: ts || Date.now()
             });
@@ -342,7 +345,7 @@ export class SalesforceEnhancedChatService {
             parsed.push({
               id: `${id}-leave`,
               senderRole: 'SYSTEM',
-              senderName: 'Mylapore Support Queue',
+              senderName: this.getConfig().queueName,
               text: `${name} has left the chat.`,
               timestamp: ts || Date.now()
             });

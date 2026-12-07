@@ -1,5 +1,6 @@
 import { ChatService } from './chat.service';
 import { DisplayBlockService } from './display-block.service';
+import { SalesforceEnhancedChatService } from './salesforce-enhanced-chat.service';
 
 const policyMock: any = {
   getText: jest.fn().mockResolvedValue(null),
@@ -395,5 +396,37 @@ describe('ChatService (Chat BFF)', () => {
         caseNumber: '00001047'
       })
     );
+  });
+
+  it('requires explicit SALESFORCE_MIAW_* env vars and never falls back to hardcoded org values', () => {
+    const prev = {
+      enabled: process.env.SALESFORCE_MIAW_ENABLED,
+      scrt: process.env.SALESFORCE_MIAW_SCRT_URL,
+      org: process.env.SALESFORCE_MIAW_ORG_ID,
+      dep: process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME
+    };
+    try {
+      process.env.SALESFORCE_MIAW_ENABLED = 'true';
+      delete process.env.SALESFORCE_MIAW_SCRT_URL;
+      delete process.env.SALESFORCE_MIAW_ORG_ID;
+      delete process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME;
+
+      const miaw = new SalesforceEnhancedChatService();
+      expect(miaw.isConfigured()).toBe(false);
+
+      process.env.SALESFORCE_MIAW_SCRT_URL = 'https://example.my.salesforce-scrt.com';
+      process.env.SALESFORCE_MIAW_ORG_ID = '00D000000000001AAA';
+      process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME = 'Example_Deployment';
+      expect(miaw.isConfigured()).toBe(true);
+    } finally {
+      if (prev.enabled === undefined) delete process.env.SALESFORCE_MIAW_ENABLED;
+      else process.env.SALESFORCE_MIAW_ENABLED = prev.enabled;
+      if (prev.scrt === undefined) delete process.env.SALESFORCE_MIAW_SCRT_URL;
+      else process.env.SALESFORCE_MIAW_SCRT_URL = prev.scrt;
+      if (prev.org === undefined) delete process.env.SALESFORCE_MIAW_ORG_ID;
+      else process.env.SALESFORCE_MIAW_ORG_ID = prev.org;
+      if (prev.dep === undefined) delete process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME;
+      else process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME = prev.dep;
+    }
   });
 });

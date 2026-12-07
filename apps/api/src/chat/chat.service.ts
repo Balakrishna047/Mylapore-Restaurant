@@ -799,8 +799,8 @@ export class ChatService {
       return {
         connected: false,
         conversationId: null,
-        channel: 'Mylapore_Enhanced_Chat',
-        queue: 'Mylapore_Support_Queue',
+        channel: process.env.SALESFORCE_MIAW_CHANNEL_NAME || 'Enhanced Chat',
+        queue: process.env.SALESFORCE_MIAW_QUEUE_NAME || 'Support Queue',
         message: 'Live customer executive chat is unavailable in this environment.'
       };
     }
@@ -829,11 +829,12 @@ export class ChatService {
         ?.catch(() => {});
     }
 
+    const contactHint = res.connected ? '' : await this.policyService.contactLine();
     return {
       ...res,
       message: res.connected
-        ? 'Connected to the Mylapore Support Queue via Salesforce Enhanced Chat. A customer executive will join shortly.'
-        : 'Unable to reach live Enhanced Chat queue right now. Please try again or email support@mylaporeexpress.com.'
+        ? 'Connected to our Customer Support Queue via live Enhanced Chat. A customer executive will join shortly.'
+        : `Unable to reach live Enhanced Chat queue right now. Please try again or ${contactHint}.`
     };
   }
 
