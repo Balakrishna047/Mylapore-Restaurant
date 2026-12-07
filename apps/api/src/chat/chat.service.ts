@@ -94,6 +94,17 @@ export class ChatService {
     return items;
   }
 
+  private extractCaseNumberFromTurns(turns?: Array<{ agentText?: string | null; userQuery?: string | null }>): string | null {
+    if (!Array.isArray(turns) || turns.length === 0) return null;
+    for (const t of turns) {
+      const m =
+        (typeof t?.agentText === 'string' && t.agentText.match(/\b(0\d{7})\b/)) ||
+        (typeof t?.userQuery === 'string' && t.userQuery.match(/\b(0\d{7})\b/));
+      if (m?.[1]) return m[1];
+    }
+    return null;
+  }
+
   async createOrResumeSession(
     sessionToken?: string,
     outletId?: string,
@@ -105,7 +116,7 @@ export class ChatService {
     if (sessionToken) {
       session = await this.prisma.chatSession.findUnique({
         where: { sessionToken },
-        include: { turns: { orderBy: { turnNumber: 'desc' }, take: 1 } }
+        include: { turns: { orderBy: { turnNumber: 'desc' }, take: 25 } }
       });
     }
 
@@ -187,6 +198,18 @@ export class ChatService {
 
     const activeExecutiveConvId =
       (await this.enhancedChatService?.getActiveConversationId?.(session.id)) ?? null;
+    const recentTurnsDesc = Array.isArray(session.turns) ? session.turns : [];
+    const recentCaseNumber = this.extractCaseNumberFromTurns(recentTurnsDesc);
+    const history = [...recentTurnsDesc]
+      .sort((a: any, b: any) => (a?.turnNumber ?? 0) - (b?.turnNumber ?? 0))
+      .filter((t: any) => t?.userQuery && t?.agentText)
+      .map((t: any) => ({
+        id: t.id,
+        turnNumber: t.turnNumber,
+        userQuery: t.userQuery,
+        agentText: t.agentText,
+        createdAt: t.createdAt
+      }));
 
     return {
       sessionToken: session.sessionToken,
@@ -200,6 +223,8 @@ export class ChatService {
       cartToken: session.cartToken ?? null,
       executiveConnected: Boolean(activeExecutiveConvId),
       executiveConversationId: activeExecutiveConvId,
+      recentCaseNumber,
+      history,
       welcomeMessage,
       displayBlocks: [categoryBlock]
     };
@@ -245,7 +270,7 @@ export class ChatService {
       const session: any = await this.prisma.chatSession.findUnique({
         where: { sessionToken },
         include: {
-          turns: { orderBy: { turnNumber: 'desc' }, take: 1 },
+          turns: { orderBy: { turnNumber: 'desc' }, take: 25 },
           user: { select: { id: true, name: true, email: true } }
         }
       });
@@ -253,6 +278,7 @@ export class ChatService {
         throw new NotFoundException('Chat session not found. Please initialize a new session.');
       }
 
+      const existingCaseNumber = this.extractCaseNumberFromTurns(session.turns || []);
       const turnNumber = (session.turns[0]?.turnNumber || 0) + 1;
       const turnToken = this.generateTurnToken(session.id, turnNumber);
       const requestId = `req_${Date.now()}_${uuidv4().substring(0, 8)}`;
@@ -290,6 +316,7 @@ export class ChatService {
             customerName: session.user?.name ?? null,
             customerEmail: session.user?.email ?? null,
             isAuthenticated: Boolean(session.userId || session.user?.id),
+            existingCaseNumber,
             signal: turnAbort.signal,
             onChunk: callbacks?.onChunk
           }),
@@ -333,6 +360,7 @@ export class ChatService {
       let executiveConnected = false;
       let executiveConversationId: string | null = null;
       const caseMatch = result.agentText.match(/\b(0\d{7})\b/);
+      const handoffCaseNumber = caseMatch?.[1] || existingCaseNumber || null;
       const askedForExecutive =
         /\b(customer executive|live executive|live agent|human agent|live specialist|human specialist|customer representative|connect (?:me )?(?:with|to)|speak (?:with|to) (?:a |an )?(?:human|executive|agent|representative|manager))\b/i.test(
           userQuery
@@ -342,7 +370,7 @@ export class ChatService {
           .startExecutiveSession(session.id, {
             customerName: session.user?.name ?? null,
             customerEmail: session.user?.email ?? null,
-            caseNumber: caseMatch?.[1] || null,
+            caseNumber: handoffCaseNumber,
             reason: userQuery,
             summary: result.agentText
           })
@@ -350,9 +378,9 @@ export class ChatService {
         if (handoff?.connected) {
           executiveConnected = true;
           executiveConversationId = handoff.conversationId;
-          if (caseMatch?.[1] && executiveConversationId) {
+          if (handoffCaseNumber && executiveConversationId) {
             void this.salesforceAdapter
-              .linkMessagingSessionToCase?.(executiveConversationId, caseMatch[1])
+              .linkMessagingSessionToCase?.(executiveConversationId, handoffCaseNumber)
               ?.catch(() => {});
           }
         }
@@ -541,6 +569,7 @@ export class ChatService {
       customerName?: string | null;
       customerEmail?: string | null;
       isAuthenticated?: boolean;
+      existingCaseNumber?: string | null;
       signal?: AbortSignal;
       onChunk?: (delta: string) => void;
     }
@@ -557,10 +586,17 @@ export class ChatService {
     // MODE B: Agentforce (when explicitly enabled and configured — routes all 8 v15 lifecycle topics).
     if (ctx && this.agentService.isConfigured()) {
       const itemsPromise = this.getAvailableItems().catch(() => []);
+      const isSupportFollowup = /\b(support|case|ticket|issue|problem|complaint|executive|agent|follow[- ]?up|wrong|missing|damaged|spoiled|help)\b/i.test(
+        q
+      );
+      const agentInput =
+        ctx.existingCaseNumber && isSupportFollowup
+          ? `[Session Context: Support Case ${ctx.existingCaseNumber} is already open in this conversation. Reuse Case ${ctx.existingCaseNumber} and do NOT create a duplicate Case unless the customer explicitly states a brand-new unrelated order or issue.]\nCustomer: ${query}`
+          : query;
       const reply =
         ctx.onChunk && typeof (this.agentService as any).sendTurnStream === 'function'
-          ? await (this.agentService as any).sendTurnStream(ctx, query, ctx.onChunk)
-          : await this.agentService.sendTurn(ctx, query);
+          ? await (this.agentService as any).sendTurnStream(ctx, agentInput, ctx.onChunk)
+          : await this.agentService.sendTurn(ctx, agentInput);
       if (reply) {
         const allItems = await itemsPromise;
 
@@ -629,40 +665,67 @@ export class ChatService {
       );
 
     if (isSupportIntent) {
+      if (ctx?.existingCaseNumber) {
+        return {
+          agentText: `Namaskaram! You already have open Support Case **${ctx.existingCaseNumber}** in this conversation — we have avoided creating a duplicate case. You can click **Live Executive** above to reconnect with our support team on this case, or tell us if this is about a completely different order.`,
+          blocks: [],
+          executionMode: 'SIMPLE_MENU'
+        };
+      }
+
       const priority = q.includes('damaged') || q.includes('wrong') || q.includes('missing') ? 'HIGH' : 'NORMAL';
       const contact = await this.policyService.contactLine();
       let ticket: any = null;
-      try {
-        ticket = await this.prisma.supportTicket.create({
-          data: {
-            customerName: ctx?.customerName || 'Web chat guest (contact details not provided)',
-            customerEmail: ctx?.customerEmail || 'not-provided@chat.invalid',
-            subject: `[Web Chat Escalation] ${query.substring(0, 60)}`,
-            description: query,
-            priority,
-            status: 'OPEN'
-          }
-        });
-      } catch (e: any) {
-        this.logger.warn(`Could not persist SupportTicket: ${e.message}`);
+      const normEmail = ctx?.customerEmail || 'not-provided@chat.invalid';
+      if (
+        normEmail !== 'not-provided@chat.invalid' &&
+        typeof (this.prisma.supportTicket as any)?.findFirst === 'function'
+      ) {
+        ticket = await (this.prisma.supportTicket as any)
+          .findFirst({
+            where: {
+              customerEmail: normEmail,
+              status: { notIn: ['RESOLVED', 'CLOSED'] },
+              createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
+            },
+            orderBy: { createdAt: 'desc' }
+          })
+          .catch(() => null);
       }
 
-      if (ticket) {
-        // Best-effort Service Cloud sync in the background; the customer is never told it succeeded.
-        this.salesforceAdapter
-          .createServiceCase({
-            subject: ticket.subject,
-            description: query,
-            customerEmail: ticket.customerEmail,
-            customerName: ticket.customerName,
-            priority: priority === 'HIGH' ? 'High' : 'Normal'
-          })
-          .then(async (r) => {
-            if (r.salesforceCaseId) {
-              await this.prisma.supportTicket.update({ where: { id: ticket.id }, data: { salesforceCaseId: r.salesforceCaseId } });
+      if (!ticket) {
+        try {
+          ticket = await this.prisma.supportTicket.create({
+            data: {
+              customerName: ctx?.customerName || 'Web chat guest (contact details not provided)',
+              customerEmail: normEmail,
+              subject: `[Web Chat Escalation] ${query.substring(0, 60)}`,
+              description: query,
+              priority,
+              status: 'OPEN'
             }
-          })
-          .catch((e) => this.logger.warn(`Salesforce Case background sync warning: ${e.message}`));
+          });
+        } catch (e: any) {
+          this.logger.warn(`Could not persist SupportTicket: ${e.message}`);
+        }
+
+        if (ticket) {
+          // Best-effort Service Cloud sync in the background; the customer is never told it succeeded.
+          this.salesforceAdapter
+            .createServiceCase({
+              subject: ticket.subject,
+              description: query,
+              customerEmail: ticket.customerEmail,
+              customerName: ticket.customerName,
+              priority: priority === 'HIGH' ? 'High' : 'Normal'
+            })
+            .then(async (r) => {
+              if (r.salesforceCaseId) {
+                await this.prisma.supportTicket.update({ where: { id: ticket.id }, data: { salesforceCaseId: r.salesforceCaseId } });
+              }
+            })
+            .catch((e) => this.logger.warn(`Salesforce Case background sync warning: ${e.message}`));
+        }
       }
 
       const ref = ticket ? String(ticket.id).slice(0, 8).toUpperCase() : null;
@@ -929,7 +992,7 @@ export class ChatService {
       where: { sessionToken },
       include: {
         user: { select: { id: true, email: true, name: true } },
-        turns: { orderBy: { turnNumber: 'desc' }, take: 4 }
+        turns: { orderBy: { turnNumber: 'desc' }, take: 25 }
       }
     });
     if (!session) {

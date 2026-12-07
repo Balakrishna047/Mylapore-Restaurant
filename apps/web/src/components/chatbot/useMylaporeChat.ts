@@ -30,6 +30,7 @@ export function useMylaporeChat() {
   const initAttemptedRef = useRef(false);
   const initInFlightRef = useRef<Promise<string | null> | null>(null);
   const categoriesRef = useRef<any[]>([]);
+  const recentCaseNumberRef = useRef<string | null>(null);
   const seenExecEntryIdsRef = useRef<Set<string>>(new Set());
   const lastExecTsRef = useRef<number>(0);
 
@@ -91,6 +92,9 @@ export function useMylaporeChat() {
         if (Array.isArray(initCats)) {
           categoriesRef.current = initCats;
         }
+        if (data.recentCaseNumber) {
+          recentCaseNumberRef.current = data.recentCaseNumber;
+        }
         // Silently prefetch menu catalog into apiCache so category clicks & dish modals render instantaneously.
         void api.getMenuItems().catch(() => {});
 
@@ -103,6 +107,29 @@ export function useMylaporeChat() {
         };
 
         const initialMessages: ChatMessage[] = [welcomeMsg];
+        if (Array.isArray(data.history) && data.history.length > 0) {
+          for (const h of data.history) {
+            const ts = h.createdAt ? new Date(h.createdAt) : new Date();
+            if (h.userQuery) {
+              initialMessages.push({
+                id: `hist-u-${h.id}`,
+                sender: 'user',
+                text: h.userQuery,
+                timestamp: ts
+              });
+            }
+            if (h.agentText) {
+              const histCase = h.agentText.match(/\b(0\d{7})\b/)?.[1];
+              if (histCase) recentCaseNumberRef.current = histCase;
+              initialMessages.push({
+                id: `hist-a-${h.id}`,
+                sender: 'agent',
+                text: h.agentText,
+                timestamp: ts
+              });
+            }
+          }
+        }
         if (data.executiveConnected && data.executiveConversationId) {
           setIsExecutiveMode(true);
           setExecutiveConversationId(data.executiveConversationId);
@@ -367,6 +394,11 @@ export function useMylaporeChat() {
           }
         }
 
+        const discoveredCase = turnResult.agentText?.match(/\b(0\d{7})\b/)?.[1];
+        if (discoveredCase) {
+          recentCaseNumberRef.current = discoveredCase;
+        }
+
         const agentMsg: ChatMessage = {
           id: turnResult.turnId,
           sender: 'agent',
@@ -427,7 +459,11 @@ export function useMylaporeChat() {
           setSessionToken(currentToken);
           setSessionId(sessionData.sessionId);
         }
-        const res = await chatApi.connectExecutive(currentToken, { reason, caseNumber });
+        const resolvedCaseNumber = caseNumber || recentCaseNumberRef.current || undefined;
+        const res = await chatApi.connectExecutive(currentToken, {
+          reason,
+          caseNumber: resolvedCaseNumber
+        });
         if (res.connected) {
           setIsExecutiveMode(true);
           setExecutiveConversationId(res.conversationId);
@@ -615,6 +651,7 @@ export function useMylaporeChat() {
       await chatApi.disconnectExecutive(sessionToken).catch(() => {});
     }
     initAttemptedRef.current = false;
+    recentCaseNumberRef.current = null;
     setIsExecutiveMode(false);
     setExecutiveConversationId(null);
     seenExecEntryIdsRef.current.clear();

@@ -140,6 +140,14 @@ export interface InitSessionResponse {
   cartToken?: string | null;
   executiveConnected?: boolean;
   executiveConversationId?: string | null;
+  recentCaseNumber?: string | null;
+  history?: Array<{
+    id: string;
+    turnNumber: number;
+    userQuery: string;
+    agentText: string;
+    createdAt?: string | Date;
+  }>;
   displayBlocks: ChatDisplayBlock[];
 }
 

@@ -42,6 +42,33 @@ export class SupportService {
       if (o && o.guestEmail && o.guestEmail.trim().toLowerCase() === data.customerEmail.trim().toLowerCase()) linkedOrderId = o.id;
     }
 
+    // Reuse recent open ticket if same verified email + orderId (or same email + subject within 24h)
+    const normEmail = data.customerEmail.trim().toLowerCase();
+    if (normEmail && typeof (this.prisma.supportTicket as any)?.findFirst === 'function') {
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const existingOpen = await (this.prisma.supportTicket as any)
+        .findFirst({
+          where: {
+            customerEmail: normEmail,
+            status: { notIn: ['RESOLVED', 'CLOSED'] },
+            createdAt: { gte: since24h },
+            ...(linkedOrderId ? { orderId: linkedOrderId } : { subject: data.subject })
+          },
+          orderBy: { createdAt: 'desc' }
+        })
+        .catch(() => null);
+      if (existingOpen) {
+        const existingSfNumber = existingOpen.salesforceCaseId
+          ? (await this.salesforceAdapter.getCaseNumberById?.(existingOpen.salesforceCaseId).catch(() => null)) ?? null
+          : null;
+        return {
+          ...existingOpen,
+          salesforceCaseNumber: existingSfNumber,
+          deduplicated: true
+        };
+      }
+    }
+
     // 1. Sync or create Case in Salesforce Service Cloud
     const sfResult = await this.salesforceAdapter.createServiceCase({
       subject: data.subject,

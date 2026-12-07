@@ -599,4 +599,77 @@ describe('ChatService (Chat BFF)', () => {
     expect(aiStreamTurn.executionMode).toBe('AGENTFORCE');
     expect(aiStreamTurn.agentText).toBe('Spicy dishes include Vathal Kuzhambu.');
   });
+
+  it('restores history and recentCaseNumber on session resume and prevents duplicate support cases', async () => {
+    mockPrisma.chatSession.findUnique.mockResolvedValue({
+      id: 'sess-case-1',
+      sessionToken: 'case-resume-tok',
+      outletId: 'outlet-mylapore-001',
+      status: 'ACTIVE',
+      userId: null,
+      user: null,
+      cartToken: 'guest_valid_token_1234567890123456',
+      turns: [
+        {
+          id: 't-2',
+          turnNumber: 2,
+          userQuery: 'Any update?',
+          agentText: 'Case 00001055 is still with our support team.',
+          createdAt: new Date()
+        },
+        {
+          id: 't-1',
+          turnNumber: 1,
+          userQuery: 'My sambar spilled',
+          agentText: 'Created support case 00001055.',
+          createdAt: new Date()
+        }
+      ]
+    });
+
+    const resumed = await chatService.createOrResumeSession('case-resume-tok');
+    expect(resumed.recentCaseNumber).toBe('00001055');
+    expect(resumed.history).toHaveLength(2);
+    expect(resumed.history[0].turnNumber).toBe(1);
+    expect(resumed.history[1].turnNumber).toBe(2);
+
+    mockPrisma.supportTicket = { create: jest.fn() };
+    const followup = await chatService.executeTurn('case-resume-tok', 'Still waiting on support help for my spilled item');
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled();
+    expect(followup.agentText).toContain('00001055');
+  });
+
+  it('deduplicates repeated SupportService ticket submissions for same email and order/subject within 24h', async () => {
+    const prismaDedup: any = {
+      order: { findFirst: jest.fn().mockResolvedValue(null) },
+      supportTicket: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'tkt-existing',
+          customerEmail: 'bala@example.com',
+          subject: 'Missing Chutney',
+          salesforceCaseId: '500gK00000ABC123QAQ',
+          status: 'OPEN'
+        }),
+        create: jest.fn()
+      }
+    };
+    const sfDedupAdapter: any = {
+      createServiceCase: jest.fn(),
+      getCaseNumberById: jest.fn().mockResolvedValue('00001055')
+    };
+    const outboxMock: any = { emitEvent: jest.fn() };
+
+    const support = new SupportService(prismaDedup, sfDedupAdapter, outboxMock);
+    const result: any = await support.createSupportTicket({
+      customerName: 'Bala',
+      customerEmail: 'BALA@example.com',
+      subject: 'Missing Chutney',
+      description: 'Second submit after closing chat'
+    });
+
+    expect(prismaDedup.supportTicket.create).not.toHaveBeenCalled();
+    expect(sfDedupAdapter.createServiceCase).not.toHaveBeenCalled();
+    expect(result.salesforceCaseNumber).toBe('00001055');
+    expect(result.deduplicated).toBe(true);
+  });
 });

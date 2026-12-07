@@ -331,7 +331,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     Answered by Salesforce AI Agent
                   </span>
                 )}
-                {msg.sender === 'agent' && !msg.isStreaming && msg.executionMode !== 'AGENTFORCE' && (
+                {msg.sender === 'agent' && !msg.isStreaming && msg.executionMode === 'SIMPLE_MENU' && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-stone-700 bg-stone-100 border border-stone-300 px-2 py-0.5 rounded-full shadow-2xs">
                     Answered by menu assistant (no AI)
                   </span>
