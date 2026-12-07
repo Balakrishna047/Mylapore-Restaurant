@@ -71,6 +71,7 @@ export class SupportService {
     await this.outboxService.emitEvent('SUPPORT_CASE_CREATED', 'TICKET', ticket.id, {
       id: ticket.id,
       orderId: ticket.orderId,
+      orderNumber: data.orderId,
       customerName: ticket.customerName,
       customerEmail: ticket.customerEmail,
       subject: ticket.subject,

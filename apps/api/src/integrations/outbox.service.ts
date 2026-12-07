@@ -124,14 +124,16 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
               break;
 
             case 'SUPPORT_CASE_CREATED':
-              await this.salesforceAdapter.createServiceCase({
-                subject: payload.subject,
-                description: payload.description,
-                customerEmail: payload.customerEmail,
-                customerName: payload.customerName,
-                priority: payload.priority,
-                orderNumber: payload.orderNumber
-              });
+              if (!payload.salesforceCaseId) {
+                await this.salesforceAdapter.createServiceCase({
+                  subject: payload.subject,
+                  description: payload.description,
+                  customerEmail: payload.customerEmail,
+                  customerName: payload.customerName,
+                  priority: payload.priority,
+                  orderNumber: payload.orderNumber
+                });
+              }
               break;
 
             case 'AGENT_INTERACTION':
