@@ -211,6 +211,133 @@ export const chatApi = {
     });
   },
 
+  async sendTurnStream(
+    message: string,
+    sessionToken: string,
+    handlers?: {
+      onStatus?: (stage: string) => void;
+      onChunk?: (delta: string) => void;
+    }
+  ): Promise<TurnResponse> {
+    const bases =
+      typeof window === 'undefined'
+        ? [FALLBACK_API]
+        : [FALLBACK_API, '/api/v1'];
+
+    for (let i = 0; i < bases.length; i++) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), TURN_REQUEST_TIMEOUT_MS) : null;
+
+      try {
+        const res = await fetch(`${bases[i]}/chat/turn/stream`, {
+          method: 'POST',
+          signal: controller?.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            'x-chat-session-token': sessionToken
+          },
+          body: JSON.stringify({ message })
+        });
+
+        if (res.status === 423) {
+          throw new HttpStatusError('A turn is already processing. Please wait.', 423);
+        }
+
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new HttpStatusError(errBody.message || `API error: ${res.status} ${res.statusText}`, res.status);
+        }
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('text/event-stream') || !res.body) {
+          return (await res.json()) as TurnResponse;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let currentEvent = '';
+        let completedResult: TurnResponse | null = null;
+        let streamError: HttpStatusError | null = null;
+
+        const handleLine = (rawLine: string) => {
+          const line = rawLine.replace(/\r$/, '');
+          if (!line) {
+            currentEvent = '';
+            return;
+          }
+          if (line.startsWith('event:')) {
+            currentEvent = line.slice(6).trim();
+            return;
+          }
+          if (!line.startsWith('data:')) return;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr) return;
+
+          try {
+            const parsed = JSON.parse(payloadStr);
+            if (currentEvent === 'status') {
+              handlers?.onStatus?.(parsed?.stage || 'thinking');
+            } else if (currentEvent === 'chunk') {
+              if (typeof parsed?.delta === 'string' && parsed.delta) {
+                handlers?.onChunk?.(parsed.delta);
+              }
+            } else if (currentEvent === 'complete') {
+              completedResult = parsed as TurnResponse;
+            } else if (currentEvent === 'error') {
+              streamError = new HttpStatusError(
+                parsed?.message || 'Chat turn failed',
+                Number(parsed?.statusCode || 500)
+              );
+            }
+          } catch {
+            /* ignore malformed SSE line */
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            handleLine(line);
+          }
+        }
+        if (buffer.trim()) {
+          handleLine(buffer);
+        }
+
+        if (streamError) throw streamError;
+        if (completedResult) return completedResult;
+        throw new Error('Chat stream ended before completion');
+      } catch (err: any) {
+        if (err instanceof HttpStatusError && err.status >= 400 && err.status < 500) {
+          throw err;
+        }
+        if (err?.name === 'AbortError') {
+          throw err;
+        }
+        if (i === bases.length - 1) {
+          // Graceful fallback to non-streaming /chat/turn if SSE stream was interrupted or unsupported
+          return postNonIdempotentTurn<TurnResponse>('/chat/turn', {
+            method: 'POST',
+            headers: {
+              'x-chat-session-token': sessionToken
+            },
+            body: JSON.stringify({ message })
+          });
+        }
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    }
+
+    return this.sendTurn(message, sessionToken);
+  },
+
   async getDisplayBlocks(turnId: string, sessionToken: string): Promise<ChatDisplayBlock[]> {
     return requestWithRetry<ChatDisplayBlock[]>(`/chat/display/${turnId}`, {
       method: 'GET',

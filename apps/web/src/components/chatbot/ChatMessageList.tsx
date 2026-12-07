@@ -169,15 +169,19 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
     });
   };
 
+  const hasActiveStream = messages.some((m) => m.isStreaming);
+  const streamingLength = messages.find((m) => m.isStreaming)?.text.length ?? 0;
+
   useEffect(() => {
-    // Immediate scroll on mount/render
+    // Immediate scroll on mount/render and live stream updates
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (hasActiveStream) return;
     // Delayed smooth scroll to account for dialog enter animations and image hydration
     const timer = setTimeout(() => {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, 250);
     return () => clearTimeout(timer);
-  }, [messages.length, isLoading]);
+  }, [messages.length, isLoading, hasActiveStream, streamingLength]);
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#FAF7F2]">
@@ -233,6 +237,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                   </p>
                 )}
                 <FormattedMessageText text={msg.text} isAgent={isInbound} />
+                {msg.isStreaming && (
+                  <span className="inline-block w-1.5 h-3.5 bg-primary/80 animate-pulse align-middle ml-1 rounded-xs" />
+                )}
 
                 {caseMatch && !isExecutiveMode && onConnectExecutive && (
                   <div className="mt-2.5 pt-2 border-t border-amber-200/70">
@@ -318,13 +325,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                     Salesforce Enhanced Chat • Live Executive
                   </span>
                 )}
-                {msg.sender === 'agent' && msg.executionMode === 'AGENTFORCE' && (
+                {msg.sender === 'agent' && !msg.isStreaming && msg.executionMode === 'AGENTFORCE' && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-300/80 px-2 py-0.5 rounded-full shadow-2xs">
                     <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                     Answered by Salesforce AI Agent
                   </span>
                 )}
-                {msg.sender === 'agent' && msg.executionMode !== 'AGENTFORCE' && (
+                {msg.sender === 'agent' && !msg.isStreaming && msg.executionMode !== 'AGENTFORCE' && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-stone-700 bg-stone-100 border border-stone-300 px-2 py-0.5 rounded-full shadow-2xs">
                     Answered by menu assistant (no AI)
                   </span>
@@ -365,7 +372,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
       })}
 
       {/* Loading indicator */}
-      {isLoading && (
+      {isLoading && !hasActiveStream && (
         <div className="flex items-center gap-2 text-stone-600 text-xs px-2 py-1">
           <div className="w-8 h-8 rounded-full bg-amber-600/20 text-amber-700 flex items-center justify-center text-xs font-bold">
             🛕
@@ -375,7 +382,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             <span className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce [animation-delay:0.2s]"></span>
             <span className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce [animation-delay:0.4s]"></span>
             <span className="text-[11px] text-stone-600 font-medium pl-1 flex items-center gap-1">
-              <span>Querying Salesforce Agentforce & Kitchen Hub...</span>
+              <span>Preparing response...</span>
             </span>
           </div>
         </div>

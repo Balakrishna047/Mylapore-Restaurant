@@ -83,6 +83,7 @@ export interface ChatMessage {
     agentId: string | null;
   } | null;
   displayBlocks?: ChatDisplayBlock[];
+  isStreaming?: boolean;
 }
 
 export interface ChatSessionState {

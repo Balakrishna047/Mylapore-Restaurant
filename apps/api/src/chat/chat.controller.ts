@@ -7,8 +7,11 @@ import {
   Headers,
   UseGuards,
   Query,
-  BadRequestException
+  BadRequestException,
+  Req,
+  Res
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader, ApiBearerAuth } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
@@ -85,6 +88,64 @@ export class ChatController {
       throw new BadRequestException('Header x-chat-session-token is required');
     }
     return this.chatService.executeTurn(sessionToken, body.message);
+  }
+
+  @Post('turn/stream')
+  @UseGuards(SessionLockGuard)
+  @Throttle({ default: { limit: 25, ttl: 60000 } })
+  @ApiOperation({
+    summary: 'Execute a conversational turn with real-time Server-Sent Events streaming',
+    operationId: 'chatExecuteTurnStream'
+  })
+  @ApiHeader({
+    name: 'x-chat-session-token',
+    required: true,
+    description: 'Active session token'
+  })
+  async executeTurnStream(
+    @Headers('x-chat-session-token') sessionToken: string,
+    @Body() body: ExecuteTurnDto,
+    @Req() req: Request,
+    @Res() res: Response
+  ) {
+    if (!sessionToken) {
+      throw new BadRequestException('Header x-chat-session-token is required');
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    req.on('close', onClose);
+
+    const writeSse = (event: string, payload: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const result = await this.chatService.executeTurnStream(sessionToken, body.message, {
+        externalAbort: abortController.signal,
+        onStatus: (stage) => writeSse('status', { stage }),
+        onChunk: (delta) => writeSse('chunk', { delta })
+      });
+      writeSse('complete', result);
+    } catch (err: any) {
+      writeSse('error', {
+        message: err?.message || 'Failed to process chat message',
+        statusCode: err?.status || 500
+      });
+    } finally {
+      req.off('close', onClose);
+      if (!res.writableEnded) res.end();
+    }
   }
 
   @Get('display/:turnId')

@@ -7,15 +7,19 @@ import { useCart } from '@/context/CartContext';
 interface ChatLauncherProps {
   onClick: () => void;
   isOpen: boolean;
+  onPrewarm?: () => void;
 }
 
-export const ChatLauncher: React.FC<ChatLauncherProps> = ({ onClick, isOpen }) => {
+export const ChatLauncher: React.FC<ChatLauncherProps> = ({ onClick, isOpen, onPrewarm }) => {
   const { itemCount } = useCart();
   const hasCartItems = Boolean(itemCount && itemCount > 0);
 
   return (
     <button
       onClick={onClick}
+      onMouseEnter={onPrewarm}
+      onFocus={onPrewarm}
+      onTouchStart={onPrewarm}
       aria-label="Open Mylapore Express Culinary Concierge"
       className={`fixed ${
         hasCartItems ? 'bottom-20 sm:bottom-6' : 'bottom-6'

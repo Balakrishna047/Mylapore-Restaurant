@@ -9,7 +9,8 @@ import {
   MenuItemCardData,
   MenuItemDetailData
 } from './chat.types';
-import { chatApi, clearChatSessionToken } from './chatApi';
+import { chatApi, clearChatSessionToken, getStoredChatSessionToken } from './chatApi';
+import { api } from '@/lib/api';
 
 export function useMylaporeChat() {
   const { location } = useLocation();
@@ -27,52 +28,83 @@ export function useMylaporeChat() {
   const [executiveConversationId, setExecutiveConversationId] = useState<string | null>(null);
 
   const initAttemptedRef = useRef(false);
+  const initInFlightRef = useRef<Promise<string | null> | null>(null);
   const seenExecEntryIdsRef = useRef<Set<string>>(new Set());
   const lastExecTsRef = useRef<number>(0);
 
-  const initSession = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const outletId = location?.zipCode ? `outlet-${location.zipCode}` : 'outlet-mylapore-001';
-      const data = await chatApi.initSession(outletId);
-      setSessionToken(data.sessionToken);
-      setSessionId(data.sessionId);
-
-      const welcomeMsg: ChatMessage = {
-        id: `welcome-${Date.now()}`,
-        sender: 'agent',
-        text: data.welcomeMessage,
-        timestamp: new Date(),
-        displayBlocks: data.displayBlocks
-      };
-
-      const initialMessages: ChatMessage[] = [welcomeMsg];
-      if (data.executiveConnected && data.executiveConversationId) {
-        setIsExecutiveMode(true);
-        setExecutiveConversationId(data.executiveConversationId);
-        initialMessages.push({
-          id: `exec-resume-${Date.now()}`,
-          sender: 'agent',
-          text: 'Resumed your active Customer Executive chat session.',
-          timestamp: new Date()
-        });
-      }
-
-      setMessages(initialMessages);
-    } catch (err: any) {
-      console.error('[MylaporeChat] Failed to initialize chat session:', err);
-      setError('Unable to connect to the restaurant concierge. Please check your connection.');
-    } finally {
-      setIsLoading(false);
+  const initSession = useCallback(async (): Promise<string | null> => {
+    if (initInFlightRef.current) {
+      return initInFlightRef.current;
     }
+
+    const promise = (async () => {
+      initAttemptedRef.current = true;
+      setIsLoading(true);
+      setError(null);
+      try {
+        const outletId = location?.zipCode ? `outlet-${location.zipCode}` : 'outlet-mylapore-001';
+        const data = await chatApi.initSession(outletId);
+        setSessionToken(data.sessionToken);
+        setSessionId(data.sessionId);
+
+        const welcomeMsg: ChatMessage = {
+          id: `welcome-${Date.now()}`,
+          sender: 'agent',
+          text: data.welcomeMessage,
+          timestamp: new Date(),
+          displayBlocks: data.displayBlocks
+        };
+
+        const initialMessages: ChatMessage[] = [welcomeMsg];
+        if (data.executiveConnected && data.executiveConversationId) {
+          setIsExecutiveMode(true);
+          setExecutiveConversationId(data.executiveConversationId);
+          initialMessages.push({
+            id: `exec-resume-${Date.now()}`,
+            sender: 'agent',
+            text: 'Resumed your active Customer Executive chat session.',
+            timestamp: new Date()
+          });
+        }
+
+        setMessages(initialMessages);
+        return data.sessionToken;
+      } catch (err: any) {
+        initAttemptedRef.current = false;
+        console.error('[MylaporeChat] Failed to initialize chat session:', err);
+        setError('Unable to connect to the restaurant concierge. Please check your connection.');
+        return null;
+      } finally {
+        initInFlightRef.current = null;
+        setIsLoading(false);
+      }
+    })();
+
+    initInFlightRef.current = promise;
+    return promise;
   }, [location?.zipCode]);
+
+  const prewarmSession = useCallback(() => {
+    if (sessionToken || initAttemptedRef.current || initInFlightRef.current) return;
+    void initSession();
+  }, [sessionToken, initSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!getStoredChatSessionToken() || sessionToken || initAttemptedRef.current) return;
+    const timer = setTimeout(() => {
+      if (!sessionToken && !initAttemptedRef.current && !initInFlightRef.current) {
+        void initSession();
+      }
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [sessionToken, initSession]);
 
   const openChat = useCallback(() => {
     setIsOpen(true);
     setIsMinimized(false);
-    if (!sessionToken) {
-      initSession();
+    if (!sessionToken && !initInFlightRef.current) {
+      void initSession();
     }
   }, [sessionToken, initSession]);
 
@@ -119,9 +151,35 @@ export function useMylaporeChat() {
           return;
         }
 
+        const streamId = `stream-${Date.now()}`;
+        let streamBubbleAdded = false;
+        const handleStreamDelta = (delta: string) => {
+          if (!delta) return;
+          if (!streamBubbleAdded) {
+            streamBubbleAdded = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: streamId,
+                sender: 'agent',
+                text: delta,
+                timestamp: new Date(),
+                executionMode: 'AGENTFORCE',
+                isStreaming: true
+              }
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === streamId ? { ...m, text: `${m.text}${delta}` } : m))
+            );
+          }
+        };
+
         let turnResult;
         try {
-          turnResult = await chatApi.sendTurn(trimmed, currentToken);
+          turnResult = await chatApi.sendTurnStream(trimmed, currentToken, {
+            onChunk: handleStreamDelta
+          });
         } catch (turnErr: any) {
           // Self-healing: if session expired, not found, or invalid token, re-initialize automatically
           const errMsg = turnErr?.message || '';
@@ -138,8 +196,13 @@ export function useMylaporeChat() {
             setSessionToken(currentToken);
             setSessionId(recoveryData.sessionId);
             // Retry user turn with recovered session
-            turnResult = await chatApi.sendTurn(trimmed, currentToken);
+            turnResult = await chatApi.sendTurnStream(trimmed, currentToken, {
+              onChunk: handleStreamDelta
+            });
           } else {
+            if (streamBubbleAdded) {
+              setMessages((prev) => prev.filter((m) => m.id !== streamId));
+            }
             throw turnErr;
           }
         }
@@ -152,10 +215,15 @@ export function useMylaporeChat() {
           // Unknown mode is reported as rules, never as AI.
           executionMode: turnResult.executionMode || 'SIMPLE_MENU',
           agentProof: turnResult.agentProof,
-          displayBlocks: turnResult.displayBlocks
+          displayBlocks: turnResult.displayBlocks,
+          isStreaming: false
         };
 
-        setMessages((prev) => [...prev, agentMsg]);
+        if (streamBubbleAdded) {
+          setMessages((prev) => prev.map((m) => (m.id === streamId ? agentMsg : m)));
+        } else {
+          setMessages((prev) => [...prev, agentMsg]);
+        }
         // Keep header badge and Cart drawer synchronized with backend cart mutations done by the agent.
         void refreshCart();
 
@@ -312,8 +380,43 @@ export function useMylaporeChat() {
   );
 
   const viewItemDetail = useCallback(
-    (item: MenuItemCardData) => {
-      sendMessage(`Tell me details about ${item.name}`);
+    async (item: MenuItemCardData) => {
+      try {
+        const full: any = await api.getMenuItem(item.slug);
+        const parseArr = (v: any): string[] => {
+          if (Array.isArray(v)) return v;
+          if (typeof v !== 'string' || !v) return [];
+          try {
+            const p = JSON.parse(v);
+            return Array.isArray(p) ? p : [v];
+          } catch {
+            return v.split(',').map((s) => s.trim()).filter(Boolean);
+          }
+        };
+        setSelectedItemDetail({
+          id: full?.id || item.id,
+          slug: full?.slug || item.slug,
+          name: full?.name || item.name,
+          description: full?.description || item.description,
+          imageUrl: full?.image || item.imageUrl,
+          priceFormatted: item.priceFormatted,
+          priceMinor: item.priceMinor,
+          currency: item.currency || 'USD',
+          categoryName: full?.category?.name || item.categoryName,
+          dietaryTags: parseArr(full?.dietaryTags ?? item.dietaryTags),
+          spiceLevel: full?.spiceLevel || item.spiceLevel,
+          allergens: parseArr(full?.allergens),
+          allergensReviewed: full?.allergensReviewed ?? false,
+          ingredients: parseArr(full?.ingredients),
+          nutritionServing: full?.nutritionServing || 'Traditional single-pack portion',
+          reheatingInstructions:
+            full?.reheatingInstructions ||
+            'Remove blast-chilled seal and warm thoroughly on stovetop or microwave before serving.',
+          isBlastChilled: full?.isBlastChilled ?? item.isBlastChilled
+        });
+      } catch {
+        sendMessage(`Tell me details about ${item.name}`);
+      }
     },
     [sendMessage]
   );
@@ -322,6 +425,7 @@ export function useMylaporeChat() {
     if (isExecutiveMode && sessionToken) {
       await chatApi.disconnectExecutive(sessionToken).catch(() => {});
     }
+    initAttemptedRef.current = false;
     setIsExecutiveMode(false);
     setExecutiveConversationId(null);
     seenExecEntryIdsRef.current.clear();
@@ -356,6 +460,7 @@ export function useMylaporeChat() {
     setSelectedItemDetail,
     connectExecutive,
     disconnectExecutive,
-    resetChat
+    resetChat,
+    prewarmSession
   };
 }

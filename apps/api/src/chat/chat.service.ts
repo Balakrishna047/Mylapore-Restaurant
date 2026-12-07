@@ -25,11 +25,14 @@ interface TurnResult {
 }
 
 const TURN_DEADLINE_MS = 24_000;
+const CATALOG_CACHE_TTL_MS = 60_000;
 
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
   private readonly hmacSecret: string;
+  private categoriesCache: { rows: any[]; block: any; expiresAt: number } | null = null;
+  private availableItemsCache: { items: any[]; expiresAt: number } | null = null;
 
   constructor(
     private prisma: PrismaService,
@@ -59,12 +62,36 @@ export class ChatService {
     return `sref_${crypto.createHmac('sha256', this.hmacSecret).update(`session:${sessionId}`).digest('hex').slice(0, 32)}`;
   }
 
-  private async categoryBlock() {
-    const categories = await this.prisma.menuCategory.findMany({
+  private async getCategoriesCached(): Promise<{ rows: any[]; block: any }> {
+    const now = Date.now();
+    if (this.categoriesCache && now < this.categoriesCache.expiresAt) {
+      return { rows: this.categoriesCache.rows, block: this.categoriesCache.block };
+    }
+    const rows = await this.prisma.menuCategory.findMany({
       orderBy: { displayOrder: 'asc' },
       include: { _count: { select: { menuItems: { where: { isAvailable: true } } } } }
     });
-    return this.displayBlockService.buildCategoryButtonsBlock(categories);
+    const block = this.displayBlockService.buildCategoryButtonsBlock(rows);
+    this.categoriesCache = { rows, block, expiresAt: now + CATALOG_CACHE_TTL_MS };
+    return { rows, block };
+  }
+
+  private async categoryBlock() {
+    const { block } = await this.getCategoriesCached();
+    return block;
+  }
+
+  private async getAvailableItems(): Promise<any[]> {
+    const now = Date.now();
+    if (this.availableItemsCache && now < this.availableItemsCache.expiresAt) {
+      return this.availableItemsCache.items;
+    }
+    const items = await this.prisma.menuItem.findMany({
+      where: { isAvailable: true },
+      include: { category: true }
+    });
+    this.availableItemsCache = { items, expiresAt: now + CATALOG_CACHE_TTL_MS };
+    return items;
   }
 
   async createOrResumeSession(
@@ -142,6 +169,22 @@ export class ChatService {
       : 'Namaskaram! Welcome to Mylapore Express. I am your authentic South Indian culinary guide. How may I assist you with our freshly blast-chilled delicacies today?';
 
     const executionMode: ExecutionMode = this.agentService.isConfigured() ? 'AGENTFORCE' : 'SIMPLE_MENU';
+    if (
+      executionMode === 'AGENTFORCE' &&
+      !session.agentSessionId &&
+      typeof (this.agentService as any).prewarmSession === 'function'
+    ) {
+      void (this.agentService as any)
+        .prewarmSession({
+          sessionToken: session.sessionToken,
+          sessionRef: this.computeSessionRef(session.id),
+          customerName: effectiveName,
+          customerEmail: verifiedUser?.email ?? null,
+          isAuthenticated: Boolean(verifiedUser?.id)
+        })
+        .catch(() => {});
+    }
+
     const activeExecutiveConvId =
       (await this.enhancedChatService?.getActiveConversationId?.(session.id)) ?? null;
 
@@ -164,6 +207,31 @@ export class ChatService {
 
   /** Called with the session lock already held by SessionLockGuard; always releases it. */
   async executeTurn(sessionToken: string, userQuery: string) {
+    return this.runTurnInternal(sessionToken, userQuery);
+  }
+
+  /** Streaming variant of executeTurn emitting live Agentforce tokens as SSE chunks. */
+  async executeTurnStream(
+    sessionToken: string,
+    userQuery: string,
+    callbacks: {
+      onStatus?: (stage: string) => void;
+      onChunk?: (delta: string) => void;
+      externalAbort?: AbortSignal;
+    }
+  ) {
+    return this.runTurnInternal(sessionToken, userQuery, callbacks);
+  }
+
+  private async runTurnInternal(
+    sessionToken: string,
+    userQuery: string,
+    callbacks?: {
+      onStatus?: (stage: string) => void;
+      onChunk?: (delta: string) => void;
+      externalAbort?: AbortSignal;
+    }
+  ) {
     // Set once the turn row exists; cleared when it is finalised. If anything throws in between, the turn is
     // marked FAILED so its turn token stops being accepted by /agent/* (it only works while PROCESSING).
     let openTurnId: string | null = null;
@@ -171,6 +239,8 @@ export class ChatService {
       if (!userQuery || userQuery.trim().length === 0) {
         throw new BadRequestException('User query message is required.');
       }
+
+      callbacks?.onStatus?.('thinking');
 
       const session: any = await this.prisma.chatSession.findUnique({
         where: { sessionToken },
@@ -196,6 +266,14 @@ export class ChatService {
       let degraded = false;
       let timeoutHandle: NodeJS.Timeout | null = null;
       const turnAbort = new AbortController();
+      const onExternalAbort = () => turnAbort.abort(new Error('Client disconnected'));
+      if (callbacks?.externalAbort) {
+        if (callbacks.externalAbort.aborted) {
+          onExternalAbort();
+        } else {
+          callbacks.externalAbort.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(() => {
@@ -212,7 +290,8 @@ export class ChatService {
             customerName: session.user?.name ?? null,
             customerEmail: session.user?.email ?? null,
             isAuthenticated: Boolean(session.userId || session.user?.id),
-            signal: turnAbort.signal
+            signal: turnAbort.signal,
+            onChunk: callbacks?.onChunk
           }),
           timeoutPromise
         ]);
@@ -234,6 +313,7 @@ export class ChatService {
         };
       } finally {
         if (timeoutHandle) clearTimeout(timeoutHandle);
+        callbacks?.externalAbort?.removeEventListener('abort', onExternalAbort);
       }
 
       const persistedBlocks = await this.displayBlockService.persistDisplayBlocks(
@@ -396,6 +476,58 @@ export class ChatService {
     return null;
   }
 
+  private async tryInstantFastPath(q: string, customerName?: string | null): Promise<TurnResult | null> {
+    if (/^(?:hi|hello|hey|namaskaram|vanakkam|good\s+(?:morning|afternoon|evening)|greetings)[!.?,\s]*$/i.test(q)) {
+      const greetingPrefix = customerName ? `Vanakkam, ${customerName}!` : 'Namaskaram!';
+      return {
+        agentText: `${greetingPrefix} Welcome to Mylapore Express. Choose a category below or ask me about dishes, dietary options (Vegan, Jain, Gluten-Free), spice levels, orders, or live support.`,
+        blocks: [await this.categoryBlock()],
+        executionMode: 'SIMPLE_MENU'
+      };
+    }
+
+    if (/^(?:thanks|thank you|thx|ok|okay|got it|cool|great|bye|goodbye)[!.?,\s]*$/i.test(q)) {
+      return {
+        agentText: 'You are most welcome! Let me know anytime if you would like dish recommendations, allergen details, or help with an order.',
+        blocks: [],
+        executionMode: 'SIMPLE_MENU'
+      };
+    }
+
+    if (/^(?:(?:show|browse|open|see|view)\s+(?:the\s+)?(?:menu|categories)|show\s+menu\s+categories|menu\s+categories|categories|menu)[!.?\s]*$/i.test(q)) {
+      return {
+        agentText: 'Here are our menu categories. Select any category to explore our freshly blast-chilled dishes:',
+        blocks: [await this.categoryBlock()],
+        executionMode: 'SIMPLE_MENU'
+      };
+    }
+
+    const catPhraseMatch = q.match(/^(?:show\s+dishes\s+in|browse\s+category)\s+(.+?)[!.?\s]*$/i);
+    if (catPhraseMatch) {
+      const target = catPhraseMatch[1].trim().toLowerCase();
+      const { rows } = await this.getCategoriesCached();
+      const matched = rows.find(
+        (c: any) =>
+          c.name.toLowerCase() === target ||
+          c.slug.toLowerCase() === target ||
+          c.slug.replace(/-/g, ' ') === target
+      );
+      if (matched) {
+        const allItems = await this.getAvailableItems();
+        const catItems = allItems.filter(
+          (item: any) => item.categoryId === matched.id || item.category?.slug === matched.slug
+        );
+        return {
+          agentText: `Here are the dishes in **${matched.name}**:`,
+          blocks: [this.displayBlockService.buildMenuItemListBlock(catItems.slice(0, 8))],
+          executionMode: 'SIMPLE_MENU'
+        };
+      }
+    }
+
+    return null;
+  }
+
   private async processTurnIntent(
     sessionId: string,
     turnId: string,
@@ -409,18 +541,27 @@ export class ChatService {
       customerEmail?: string | null;
       isAuthenticated?: boolean;
       signal?: AbortSignal;
+      onChunk?: (delta: string) => void;
     }
   ): Promise<TurnResult> {
     const q = query.toLowerCase().trim();
 
+    // Instant sub-30ms response for pure greetings & explicit category/menu browse shortcuts
+    const fastLocal = await this.tryInstantFastPath(q, ctx?.customerName);
+    if (fastLocal) {
+      ctx?.onChunk?.(fastLocal.agentText);
+      return fastLocal;
+    }
+
     // MODE B: Agentforce (when explicitly enabled and configured — routes all 8 v15 lifecycle topics).
     if (ctx && this.agentService.isConfigured()) {
-      const reply = await this.agentService.sendTurn(ctx, query);
+      const itemsPromise = this.getAvailableItems().catch(() => []);
+      const reply =
+        ctx.onChunk && typeof (this.agentService as any).sendTurnStream === 'function'
+          ? await (this.agentService as any).sendTurnStream(ctx, query, ctx.onChunk)
+          : await this.agentService.sendTurn(ctx, query);
       if (reply) {
-        const allItems = await this.prisma.menuItem.findMany({
-          where: { isAvailable: true },
-          include: { category: true }
-        });
+        const allItems = await itemsPromise;
 
         let dietaryFilter: string | null = null;
         if (q.includes('jain')) dietaryFilter = 'JAIN';
@@ -539,10 +680,7 @@ export class ChatService {
       return policyFallback;
     }
 
-    const allItems = await this.prisma.menuItem.findMany({
-      where: { isAvailable: true },
-      include: { category: true }
-    });
+    const allItems = await this.getAvailableItems();
 
     // 5. Off-menu requests: answered from the real menu, not from claims about the kitchen.
     const OFF_MENU_TERMS = [
@@ -763,25 +901,23 @@ export class ChatService {
   }
 
   async getSimpleMenuCategories() {
-    return this.prisma.menuCategory.findMany({
-      orderBy: { displayOrder: 'asc' },
-      include: { _count: { select: { menuItems: true } } }
-    });
+    const { rows } = await this.getCategoriesCached();
+    return rows;
   }
 
   async getSimpleMenuItems(categorySlug?: string, query?: string) {
-    const where: any = { isAvailable: true };
-
-    if (categorySlug && categorySlug !== 'all') {
-      const category = await this.prisma.menuCategory.findUnique({ where: { slug: categorySlug } });
-      if (category) where.categoryId = category.id;
-    }
-
-    if (query) {
-      where.OR = [{ name: { contains: query } }, { description: { contains: query } }];
-    }
-
-    return this.prisma.menuItem.findMany({ where, include: { category: true } });
+    const items = await this.getAvailableItems();
+    return items.filter((item: any) => {
+      if (categorySlug && categorySlug !== 'all' && item.category?.slug !== categorySlug) {
+        return false;
+      }
+      if (query) {
+        const needle = query.toLowerCase();
+        const hay = `${item.name || ''} ${item.description || ''}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
   }
 
   async connectExecutive(

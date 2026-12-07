@@ -547,4 +547,56 @@ describe('ChatService (Chat BFF)', () => {
     expect(created.salesforceCaseId).toBe('500gK00000ABC123QAQ');
     expect(created.salesforceCaseNumber).toBe('00001055');
   });
+
+  it('responds instantaneously via fast-path for greetings and category clicks and streams Agentforce deltas on AI queries', async () => {
+    mockPrisma.chatSession.findUnique.mockResolvedValue({
+      id: 'sess-fast-1',
+      sessionToken: 'fast-token',
+      status: 'ACTIVE',
+      userId: null,
+      user: null,
+      turns: []
+    });
+
+    const sfAgentStream: any = {
+      isConfigured: () => true,
+      prewarmSession: jest.fn().mockResolvedValue('sf-sess-1'),
+      sendTurn: jest.fn(),
+      sendTurnStream: jest.fn().mockImplementation(async (_ctx, _query, onDelta) => {
+        onDelta?.('Spicy ');
+        onDelta?.('dishes include Vathal Kuzhambu.');
+        return {
+          text: 'Spicy dishes include Vathal Kuzhambu.',
+          actionResults: []
+        };
+      })
+    };
+
+    const fastChat = new ChatService(mockPrisma, displayBlockService, policyMock, sfAgentStream, adapterMock);
+
+    // 1. Greeting bypasses LLM round-trip completely
+    const hiTurn = await fastChat.executeTurn('fast-token', 'Hi!');
+    expect(hiTurn.executionMode).toBe('SIMPLE_MENU');
+    expect(hiTurn.agentText).toContain('Namaskaram!');
+    expect(hiTurn.displayBlocks[0].type).toBe('category_buttons');
+    expect(sfAgentStream.sendTurnStream).not.toHaveBeenCalled();
+
+    // 2. Category selection bypasses LLM round-trip completely
+    const catTurn = await fastChat.executeTurn('fast-token', 'Show dishes in Breakfast Tiffins');
+    expect(catTurn.executionMode).toBe('SIMPLE_MENU');
+    expect(catTurn.agentText).toContain('Breakfast Tiffins');
+    expect(sfAgentStream.sendTurnStream).not.toHaveBeenCalled();
+
+    // 3. Open AI query streams chunks live via executeTurnStream
+    const chunks: string[] = [];
+    const statuses: string[] = [];
+    const aiStreamTurn = await fastChat.executeTurnStream('fast-token', 'Recommend a spicy vegan curry', {
+      onStatus: (s) => statuses.push(s),
+      onChunk: (d) => chunks.push(d)
+    });
+    expect(statuses).toContain('thinking');
+    expect(chunks.join('')).toBe('Spicy dishes include Vathal Kuzhambu.');
+    expect(aiStreamTurn.executionMode).toBe('AGENTFORCE');
+    expect(aiStreamTurn.agentText).toBe('Spicy dishes include Vathal Kuzhambu.');
+  });
 });

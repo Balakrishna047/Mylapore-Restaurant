@@ -27,7 +27,8 @@ export const ChatWidget: React.FC = () => {
     setSelectedItemDetail,
     connectExecutive,
     disconnectExecutive,
-    resetChat
+    resetChat,
+    prewarmSession
   } = useMylaporeChat();
 
   const [mounted, setMounted] = useState(false);
@@ -67,7 +68,7 @@ export const ChatWidget: React.FC = () => {
 
   return (
     <>
-      <ChatLauncher onClick={openChat} isOpen={isOpen || mounted} />
+      <ChatLauncher onClick={openChat} isOpen={isOpen || mounted} onPrewarm={prewarmSession} />
 
       {/* Mobile Backdrop Overlay with tap-to-close */}
       {mounted && !isMinimized && (
