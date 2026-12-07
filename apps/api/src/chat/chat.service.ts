@@ -202,7 +202,7 @@ export class ChatService {
     const recentCaseNumber = this.extractCaseNumberFromTurns(recentTurnsDesc);
     const history = [...recentTurnsDesc]
       .sort((a: any, b: any) => (a?.turnNumber ?? 0) - (b?.turnNumber ?? 0))
-      .filter((t: any) => t?.userQuery && t?.agentText)
+      .filter((t: any) => t?.userQuery && t?.agentText && !String(t.userQuery).startsWith('__sys:'))
       .map((t: any) => ({
         id: t.id,
         turnNumber: t.turnNumber,
@@ -378,10 +378,17 @@ export class ChatService {
         if (handoff?.connected) {
           executiveConnected = true;
           executiveConversationId = handoff.conversationId;
-          if (handoffCaseNumber && executiveConversationId) {
-            void this.salesforceAdapter
-              .linkMessagingSessionToCase?.(executiveConversationId, handoffCaseNumber)
-              ?.catch(() => {});
+          if (executiveConversationId) {
+            this.scheduleExecutiveCaseLink({
+              sessionId: session.id,
+              conversationId: executiveConversationId,
+              nextTurnNumber: turnNumber + 1,
+              inferredCase: handoffCaseNumber,
+              customerEmail: session.user?.email ?? null,
+              customerName: session.user?.name ?? null,
+              reason: userQuery,
+              summary: result.agentText
+            });
           }
         }
       }
@@ -984,6 +991,52 @@ export class ChatService {
     });
   }
 
+  private scheduleExecutiveCaseLink(params: {
+    sessionId: string;
+    conversationId: string;
+    nextTurnNumber: number;
+    inferredCase: string | null;
+    customerEmail: string | null;
+    customerName: string | null;
+    reason: string;
+    summary: string | null;
+  }) {
+    const adapter: any = this.salesforceAdapter;
+    if (typeof adapter.ensureAndLinkCaseForMessagingSession === 'function') {
+      void adapter
+        .ensureAndLinkCaseForMessagingSession({
+          conversationIdentifier: params.conversationId,
+          caseNumber: params.inferredCase,
+          customerEmail: params.customerEmail,
+          customerName: params.customerName,
+          reason: params.reason,
+          summary: params.summary,
+          allowCreateCase: true
+        })
+        .then(async (linkRes: any) => {
+          if (linkRes?.caseNumber && linkRes.caseNumber !== params.inferredCase) {
+            await this.prisma.chatTurn
+              ?.create?.({
+                data: {
+                  sessionId: params.sessionId,
+                  turnNumber: params.nextTurnNumber,
+                  userQuery: '__sys:executive_case',
+                  agentText: `Linked Support Case ${linkRes.caseNumber}`,
+                  status: 'COMPLETED',
+                  turnToken: this.generateTurnToken(params.sessionId, params.nextTurnNumber)
+                }
+              })
+              .catch(() => {});
+          }
+        })
+        .catch(() => {});
+    } else if (params.inferredCase) {
+      void this.salesforceAdapter
+        .linkMessagingSessionToCase?.(params.conversationId, params.inferredCase)
+        ?.catch(() => {});
+    }
+  }
+
   async connectExecutive(
     sessionToken: string,
     body?: { reason?: string; caseNumber?: string }
@@ -1009,14 +1062,18 @@ export class ChatService {
       };
     }
 
-    const recentSummary = [...(session.turns || [])]
+    const visibleTurns = [...(session.turns || [])]
       .reverse()
+      .filter((t: any) => !String(t?.userQuery || '').startsWith('__sys:'));
+
+    const recentSummary = visibleTurns
+      .slice(-6)
       .map((t: any) => `User: ${t.userQuery}${t.agentText ? `\nBot: ${t.agentText.slice(0, 180)}` : ''}`)
       .join('\n');
 
     const inferredCase =
       body?.caseNumber ||
-      recentSummary.match(/\b(0\d{7})\b/)?.[1] ||
+      this.extractCaseNumberFromTurns(session.turns || []) ||
       null;
 
     const res = await this.enhancedChatService.startExecutiveSession(session.id, {
@@ -1027,10 +1084,17 @@ export class ChatService {
       summary: recentSummary || null
     });
 
-    if (res.connected && res.conversationId && inferredCase) {
-      void this.salesforceAdapter
-        .linkMessagingSessionToCase?.(res.conversationId, inferredCase)
-        ?.catch(() => {});
+    if (res.connected && res.conversationId) {
+      this.scheduleExecutiveCaseLink({
+        sessionId: session.id,
+        conversationId: res.conversationId,
+        nextTurnNumber: ((session.turns || [])[0]?.turnNumber || 0) + 1,
+        inferredCase,
+        customerEmail: session.user?.email ?? null,
+        customerName: session.user?.name ?? null,
+        reason: body?.reason || 'Customer requested to connect with a live customer executive.',
+        summary: recentSummary || null
+      });
     }
 
     const contactHint = res.connected ? '' : await this.policyService.contactLine();

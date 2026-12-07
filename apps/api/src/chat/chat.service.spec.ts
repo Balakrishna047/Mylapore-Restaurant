@@ -672,4 +672,56 @@ describe('ChatService (Chat BFF)', () => {
     expect(result.salesforceCaseNumber).toBe('00001055');
     expect(result.deduplicated).toBe(true);
   });
+
+  it('connects executive using full untruncated turn CaseNumber and hides __sys markers from visible history', async () => {
+    const longPrefix = 'A'.repeat(240);
+    mockPrisma.chatSession.findUnique.mockResolvedValue({
+      id: 'sess-exec-link',
+      sessionToken: 'exec-link-tok',
+      outletId: 'outlet-mylapore-001',
+      status: 'ACTIVE',
+      userId: null,
+      user: null,
+      cartToken: 'guest_valid_token_1234567890123456',
+      turns: [
+        {
+          id: 't-sys',
+          turnNumber: 2,
+          userQuery: '__sys:executive_case',
+          agentText: 'Linked Support Case 00001059',
+          createdAt: new Date()
+        },
+        {
+          id: 't-1',
+          turnNumber: 1,
+          userQuery: 'Missing rasam',
+          agentText: `${longPrefix} Support case 00001059 logged.`,
+          createdAt: new Date()
+        }
+      ]
+    });
+
+    const enhancedMock: any = {
+      startExecutiveSession: jest.fn().mockResolvedValue({
+        connected: true,
+        conversationId: 'conv-miaw-link-1',
+        channel: 'Mylapore_Enhanced_Chat',
+        queue: 'Mylapore_Support_Queue'
+      })
+    };
+    const linkAdapter: any = {
+      createServiceCase: jest.fn(),
+      linkMessagingSessionToCase: jest.fn().mockResolvedValue(true)
+    };
+
+    const svc = new ChatService(mockPrisma, displayBlockService, policyMock, agentMock, linkAdapter, enhancedMock);
+    const resumed = await svc.createOrResumeSession('exec-link-tok');
+    expect(resumed.recentCaseNumber).toBe('00001059');
+    expect(resumed.history).toHaveLength(1);
+    expect(resumed.history[0].userQuery).toBe('Missing rasam');
+
+    const conn = await svc.connectExecutive('exec-link-tok', { reason: 'Reconnecting after exit' });
+    expect(conn.connected).toBe(true);
+    expect(linkAdapter.linkMessagingSessionToCase).toHaveBeenCalledWith('conv-miaw-link-1', '00001059');
+  });
 });

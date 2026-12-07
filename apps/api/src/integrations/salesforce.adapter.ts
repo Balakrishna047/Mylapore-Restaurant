@@ -199,16 +199,40 @@ export class SalesforceAdapter {
   }
 
   async linkMessagingSessionToCase(conversationIdentifier: string, caseNumber: string): Promise<boolean> {
-    if (!this.isEnabled) return false;
-    const safeConvId = String(conversationIdentifier || '').trim();
-    const safeCaseNum = String(caseNumber || '').trim();
-    if (!/^[a-f0-9-]{8,64}$/i.test(safeConvId) || !/^\d{5,12}$/.test(safeCaseNum)) {
-      return false;
+    const res = await this.ensureAndLinkCaseForMessagingSession({
+      conversationIdentifier,
+      caseNumber,
+      allowCreateCase: false
+    });
+    return res.linked;
+  }
+
+  /**
+   * Resolves an existing open Support Case (by CaseNumber or verified email) — or creates one Web Chat Case
+   * when none exists — and links it onto Salesforce MessagingSession.CaseId.
+   */
+  async ensureAndLinkCaseForMessagingSession(params: {
+    conversationIdentifier: string;
+    caseNumber?: string | null;
+    customerEmail?: string | null;
+    customerName?: string | null;
+    reason?: string | null;
+    summary?: string | null;
+    allowCreateCase?: boolean;
+  }): Promise<{ linked: boolean; caseId: string | null; caseNumber: string | null }> {
+    if (!this.isEnabled) return { linked: false, caseId: null, caseNumber: null };
+    const safeConvId = String(params.conversationIdentifier || '').trim();
+    const safeCaseNum = String(params.caseNumber || '').trim();
+    if (!/^[a-f0-9-]{8,64}$/i.test(safeConvId)) {
+      return { linked: false, caseId: null, caseNumber: null };
+    }
+    if (params.allowCreateCase === false && !/^\d{5,12}$/.test(safeCaseNum)) {
+      return { linked: false, caseId: null, caseNumber: null };
     }
 
     const instanceUrl = process.env.SALESFORCE_INSTANCE_URL?.replace(/\/+$/, '');
     let token = await this.getOAuthToken();
-    if (!instanceUrl || !token) return false;
+    if (!instanceUrl || !token) return { linked: false, caseId: null, caseNumber: null };
 
     const sfFetch = async (path: string, init?: RequestInit): Promise<Response> => {
       let res = await fetch(`${instanceUrl}${path}`, {
@@ -236,44 +260,94 @@ export class SalesforceAdapter {
     };
 
     try {
-      const caseQuery = encodeURIComponent(
-        `SELECT Id FROM Case WHERE CaseNumber = '${safeCaseNum}' LIMIT 1`
-      );
-      const caseRes = await sfFetch(`/services/data/v62.0/query/?q=${caseQuery}`);
-      if (!caseRes.ok) return false;
-      const caseJson: any = await caseRes.json();
-      const caseId = caseJson?.records?.[0]?.Id;
-      if (!caseId) return false;
+      let caseId: string | null = null;
+      let resolvedCaseNumber: string | null = null;
+
+      if (/^\d{5,12}$/.test(safeCaseNum)) {
+        const caseQuery = encodeURIComponent(
+          `SELECT Id, CaseNumber FROM Case WHERE CaseNumber = '${safeCaseNum}' LIMIT 1`
+        );
+        const caseRes = await sfFetch(`/services/data/v62.0/query/?q=${caseQuery}`);
+        if (caseRes.ok) {
+          const caseJson: any = await caseRes.json();
+          caseId = caseJson?.records?.[0]?.Id || null;
+          resolvedCaseNumber = caseJson?.records?.[0]?.CaseNumber || safeCaseNum;
+        }
+      }
+
+      const normEmail = String(params.customerEmail || '').trim().toLowerCase();
+      if (!caseId && normEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+        const safeEmail = normEmail.replace(/'/g, "\\'");
+        const emailCaseQuery = encodeURIComponent(
+          `SELECT Id, CaseNumber FROM Case WHERE IsClosed = false AND Origin = 'Web Chat' AND SuppliedEmail = '${safeEmail}' ORDER BY CreatedDate DESC LIMIT 1`
+        );
+        const emailCaseRes = await sfFetch(`/services/data/v62.0/query/?q=${emailCaseQuery}`);
+        if (emailCaseRes.ok) {
+          const emailCaseJson: any = await emailCaseRes.json();
+          caseId = emailCaseJson?.records?.[0]?.Id || null;
+          resolvedCaseNumber = emailCaseJson?.records?.[0]?.CaseNumber || null;
+        }
+      }
 
       const msQuery = encodeURIComponent(
-        `SELECT Id, CaseId FROM MessagingSession WHERE Conversation.ConversationIdentifier = '${safeConvId}' LIMIT 1`
+        `SELECT Id, CaseId, MessagingEndUserId FROM MessagingSession WHERE Conversation.ConversationIdentifier = '${safeConvId}' LIMIT 1`
       );
-      for (const delayMs of [1500, 2000, 2500]) {
+      for (const delayMs of [1500, 2000, 2500, 3500]) {
         await new Promise((r) => setTimeout(r, delayMs));
         const msRes = await sfFetch(`/services/data/v62.0/query/?q=${msQuery}`);
         if (!msRes.ok) continue;
         const msJson: any = await msRes.json();
         const msRow = msJson?.records?.[0];
         if (!msRow?.Id) continue;
-        if (msRow.CaseId === caseId) return true;
 
-        const patchRes = await sfFetch(
-          `/services/data/v62.0/sobjects/MessagingSession/${msRow.Id}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ CaseId: caseId })
-          }
-        );
-        if (patchRes.ok) {
-          this.logger.log(`Linked MessagingSession ${msRow.Id} -> Case ${safeCaseNum} (${caseId})`);
-          return true;
+        if (msRow.CaseId) {
+          const existingNum = resolvedCaseNumber || (await this.getCaseNumberById(msRow.CaseId));
+          return { linked: true, caseId: msRow.CaseId, caseNumber: existingNum };
         }
-        return false;
+
+        if (!caseId && params.allowCreateCase !== false) {
+          const created = await this.createServiceCase({
+            subject: (params.reason || 'Live Executive Support Chat').slice(0, 120),
+            description:
+              params.summary ||
+              params.reason ||
+              `Customer connected via Enhanced Chat (Conversation ${safeConvId}).`,
+            customerEmail: normEmail || 'guest-chat@mylaporeexpress.com',
+            customerName: params.customerName || 'Web Chat Guest',
+            priority: 'Medium'
+          });
+          if (created.salesforceCaseId) {
+            caseId = created.salesforceCaseId;
+            resolvedCaseNumber = await this.getCaseNumberById(caseId);
+          }
+        }
+
+        if (!caseId) {
+          return { linked: false, caseId: null, caseNumber: null };
+        }
+
+        const patchRes = await sfFetch(`/services/data/v62.0/sobjects/MessagingSession/${msRow.Id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ CaseId: caseId })
+        });
+        if (patchRes.ok) {
+          this.logger.log(
+            `Linked MessagingSession ${msRow.Id} -> Case ${resolvedCaseNumber || caseId} (${caseId})`
+          );
+          return { linked: true, caseId, caseNumber: resolvedCaseNumber };
+        }
+        const errBody = await patchRes.text().catch(() => '');
+        this.logger.warn(
+          `Failed PATCH MessagingSession ${msRow.Id} CaseId=${caseId}: HTTP ${patchRes.status} ${errBody.slice(0, 200)}`
+        );
+        return { linked: false, caseId, caseNumber: resolvedCaseNumber };
       }
     } catch (err: any) {
-      this.logger.warn(`Failed to link MessagingSession ${safeConvId} to Case ${safeCaseNum}: ${err.message}`);
+      this.logger.warn(
+        `Failed to link MessagingSession ${safeConvId} to Case ${safeCaseNum || 'auto'}: ${err.message}`
+      );
     }
-    return false;
+    return { linked: false, caseId: null, caseNumber: null };
   }
 
   async getCaseNumberById(caseId: string): Promise<string | null> {
