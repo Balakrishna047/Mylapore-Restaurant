@@ -266,7 +266,7 @@ export class SalesforceEnhancedChatService {
   async pollEntries(
     chatSessionId: string,
     afterTimestamp = 0
-  ): Promise<{ connected: boolean; conversationId: string | null; entries: EnhancedChatEntry[] }> {
+  ): Promise<{ connected: boolean; sessionEnded?: boolean; conversationId: string | null; entries: EnhancedChatEntry[] }> {
     const active = this.sessions.get(chatSessionId);
     if (!active || !this.hasActiveSession(chatSessionId)) {
       return { connected: false, conversationId: null, entries: [] };
@@ -283,6 +283,10 @@ export class SalesforceEnhancedChatService {
       }
     );
 
+    if (res.status === 404 || res.status === 410) {
+      this.sessions.delete(chatSessionId);
+      return { connected: false, sessionEnded: true, conversationId: null, entries: [] };
+    }
     if (!res.ok) {
       return { connected: true, conversationId: active.conversationId, entries: [] };
     }
@@ -290,6 +294,7 @@ export class SalesforceEnhancedChatService {
     const data: any = await res.json();
     const rawEntries: any[] = Array.isArray(data?.conversationEntries) ? data.conversationEntries : [];
     const parsed: EnhancedChatEntry[] = [];
+    let sessionEnded = false;
 
     for (const item of rawEntries) {
       const id = String(item?.identifier || item?.entryPayload?.id || '');
@@ -343,13 +348,20 @@ export class SalesforceEnhancedChatService {
             });
           }
         }
+      } else if (entryType === 'CloseConversation' || entryType === 'ConversationEnded') {
+        sessionEnded = true;
       }
+    }
+
+    if (sessionEnded) {
+      this.sessions.delete(chatSessionId);
     }
 
     parsed.sort((a, b) => a.timestamp - b.timestamp);
     return {
-      connected: true,
-      conversationId: active.conversationId,
+      connected: !sessionEnded,
+      sessionEnded,
+      conversationId: sessionEnded ? null : active.conversationId,
       entries: parsed
     };
   }

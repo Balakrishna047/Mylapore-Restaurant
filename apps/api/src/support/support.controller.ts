@@ -40,7 +40,7 @@ export class SupportController {
       throw new BadRequestException('Please describe the issue (10 to 2000 characters).');
     }
     const subject = typeof body?.subject === 'string' && body.subject.trim() ? body.subject.trim().slice(0, 150) : 'Order Support Request';
-    const priority = ['LOW', 'NORMAL', 'HIGH'].includes(String(body?.priority)) ? body.priority : 'NORMAL';
+    const priority = ['LOW', 'NORMAL', 'HIGH', 'URGENT'].includes(String(body?.priority)) ? body.priority : 'NORMAL';
 
     return this.supportService.createSupportTicket({
       orderId: body.orderId,

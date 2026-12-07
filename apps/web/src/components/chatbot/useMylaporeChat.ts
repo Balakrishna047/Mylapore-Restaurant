@@ -157,7 +157,7 @@ export function useMylaporeChat() {
               id: `exec-connected-${Date.now()}`,
               sender: 'system',
               senderName: 'Mylapore Support Queue',
-              text: 'Connected to Salesforce Enhanced Chat (`Mylapore Support Queue`). A live customer executive will join you here shortly.',
+              text: 'Connected to Salesforce Enhanced Chat (Mylapore Support Queue). A live customer executive will join you here shortly.',
               timestamp: new Date(),
               executionMode: 'ENHANCED_CHAT'
             }
@@ -245,6 +245,18 @@ export function useMylaporeChat() {
         if (!res.connected) {
           setIsExecutiveMode(false);
           setExecutiveConversationId(null);
+          seenExecEntryIdsRef.current.clear();
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `exec-closed-${Date.now()}`,
+              sender: 'system',
+              senderName: 'Mylapore Concierge',
+              text: 'Live executive chat session concluded. Returned to Mylapore Concierge AI.',
+              timestamp: new Date(),
+              executionMode: 'AGENTFORCE'
+            }
+          ]);
           return;
         }
         const fresh = (res.entries || []).filter((entry) => {

@@ -48,7 +48,8 @@ export class SupportService {
       description: data.description,
       customerEmail: data.customerEmail,
       customerName: data.customerName,
-      priority: data.priority
+      priority: data.priority,
+      orderNumber: data.orderId
     });
 
     // 2. Persist in local PostgreSQL

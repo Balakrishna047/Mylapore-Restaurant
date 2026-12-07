@@ -155,7 +155,12 @@ export class SalesforceAdapter {
               SuppliedName: caseData.customerName,
               SuppliedEmail: caseData.customerEmail,
               Origin: 'Web Chat',
-              Priority: caseData.priority || 'Normal',
+              Priority:
+                caseData.priority === 'HIGH' || caseData.priority === 'URGENT'
+                  ? 'High'
+                  : caseData.priority === 'LOW'
+                  ? 'Low'
+                  : 'Medium',
               ...(caseData.orderNumber ? { Order_Number__c: caseData.orderNumber } : {})
             }),
             signal: controller.signal

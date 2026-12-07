@@ -53,8 +53,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             ) : (
               <>
                 <span>⚡ Einstein Agentforce AI</span>
-                <span>•</span>
-                <span>Grounded Catalog</span>
               </>
             )}
           </p>
