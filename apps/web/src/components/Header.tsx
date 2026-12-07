@@ -66,7 +66,7 @@ export default function Header() {
             </button>
 
             {/* Desktop Search Bar */}
-            <form onSubmit={handleSearch} className="flex-1 max-w-md hidden sm:block">
+            <form onSubmit={handleSearch} className="flex-1 min-w-[180px] max-w-md hidden sm:block">
               <div className="relative">
                 <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input

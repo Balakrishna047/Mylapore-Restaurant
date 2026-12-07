@@ -89,7 +89,7 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails 
         <div className="space-y-2 pt-1 border-t border-amber-100">
           <div className="flex items-center justify-between text-[10px]">
             <span className="flex items-center gap-1 text-stone-600 font-medium">
-              <Flame className="w-2.5 h-2.5 text-red-500" /> {item.spiceLevel}
+              <Flame className="w-2.5 h-2.5 text-red-500" /> {(item.spiceLevel || 'MEDIUM').replace(/_/g, ' ')}
             </span>
             {item.orderCountBadge && (
               <span className="text-amber-700 font-semibold">

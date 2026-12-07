@@ -58,6 +58,9 @@ export interface MenuItemDetailData {
 
 @Injectable()
 export class DisplayBlockService {
+  private static readonly VERSION_TTL_MS = 60_000;
+  private versionCache: { value: string; expiresAt: number } | null = null;
+
   constructor(private prisma: PrismaService) {}
 
   formatPrice(basePrice: number): { priceFormatted: string; priceMinor: number } {
@@ -162,6 +165,10 @@ export class DisplayBlockService {
     if (explicitVersion && explicitVersion.trim()) {
       return explicitVersion.trim();
     }
+    const now = Date.now();
+    if (this.versionCache && now < this.versionCache.expiresAt) {
+      return this.versionCache.value;
+    }
     try {
       const latest = await this.prisma?.menuItem?.findFirst?.({
         where: { isAvailable: true },
@@ -171,7 +178,9 @@ export class DisplayBlockService {
       if (latest?.updatedAt) {
         const iso = new Date(latest.updatedAt).toISOString();
         if (iso.length >= 10) {
-          return `live-${iso.slice(0, 10)}`;
+          const version = `live-${iso.slice(0, 10)}`;
+          this.versionCache = { value: version, expiresAt: now + DisplayBlockService.VERSION_TTL_MS };
+          return version;
         }
       }
     } catch {

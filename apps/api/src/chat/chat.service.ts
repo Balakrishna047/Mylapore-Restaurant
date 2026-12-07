@@ -316,17 +316,18 @@ export class ChatService {
         callbacks?.externalAbort?.removeEventListener('abort', onExternalAbort);
       }
 
-      const persistedBlocks = await this.displayBlockService.persistDisplayBlocks(
-        session.id,
-        createdTurn.id,
-        requestId,
-        result.blocks
-      );
-
-      await this.prisma.chatTurn.update({
-        where: { id: createdTurn.id },
-        data: { agentText: result.agentText, status: degraded ? 'FAILED' : 'COMPLETED' }
-      });
+      const [persistedBlocks] = await Promise.all([
+        this.displayBlockService.persistDisplayBlocks(
+          session.id,
+          createdTurn.id,
+          requestId,
+          result.blocks
+        ),
+        this.prisma.chatTurn.update({
+          where: { id: createdTurn.id },
+          data: { agentText: result.agentText, status: degraded ? 'FAILED' : 'COMPLETED' }
+        })
+      ]);
       openTurnId = null;
 
       let executiveConnected = false;

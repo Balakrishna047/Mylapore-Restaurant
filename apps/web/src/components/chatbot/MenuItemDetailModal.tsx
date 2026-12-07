@@ -50,6 +50,9 @@ export const MenuItemDetailModal: React.FC<MenuItemDetailModalProps> = ({ item, 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-sm animate-in fade-in duration-200">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={item.name}
         className="relative w-full max-w-lg max-h-[90vh] flex flex-col bg-[#FFFDF9] rounded-2xl shadow-2xl border border-amber-300 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >

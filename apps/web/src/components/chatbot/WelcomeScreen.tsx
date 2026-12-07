@@ -10,11 +10,11 @@ interface WelcomeScreenProps {
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onSelectPrompt, disabled }) => {
   const starterChips = [
-    { label: '🍱 South Indian Meals', query: 'i want meals' },
-    { label: '🥞 Breakfast Tiffins', query: 'Show Breakfast Tiffins' },
+    { label: '🍛 Curries', query: 'Show dishes in Curries' },
+    { label: '🥞 Batters & Dosas', query: 'Show dishes in Batters' },
     { label: '🌱 Vegan Specials', query: 'Show vegan options' },
     { label: '✨ Jain Dishes', query: 'Show Jain options' },
-    { label: '☕ Filter Coffee', query: 'Show authentic South Indian beverages' },
+    { label: '☕ Beverages & Coffee', query: 'Show dishes in Beverages' },
     { label: '🌶️ Spice Levels', query: 'What spice levels do you offer?' },
     { label: '❄️ Blast-Chilled Freshness', query: 'Tell me about blast-chilled freshness' }
   ];

@@ -29,8 +29,48 @@ export function useMylaporeChat() {
 
   const initAttemptedRef = useRef(false);
   const initInFlightRef = useRef<Promise<string | null> | null>(null);
+  const categoriesRef = useRef<any[]>([]);
   const seenExecEntryIdsRef = useRef<Set<string>>(new Set());
   const lastExecTsRef = useRef<number>(0);
+
+  const parseArrayField = useCallback((v: any): string[] => {
+    if (Array.isArray(v)) return v;
+    if (typeof v !== 'string' || !v) return [];
+    try {
+      const p = JSON.parse(v);
+      return Array.isArray(p) ? p : [v];
+    } catch {
+      return v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  }, []);
+
+  const toMenuCards = useCallback(
+    (items: any[]): MenuItemCardData[] =>
+      items.slice(0, 8).map((item) => {
+        const priceMinor = Math.round(Number(item.basePrice ?? 0) * 100);
+        return {
+          id: item.id,
+          slug: item.slug,
+          name: item.name,
+          description: item.description,
+          imageUrl: item.image || item.imageUrl || '',
+          priceFormatted: `$${(priceMinor / 100).toFixed(2)}`,
+          priceMinor,
+          currency: 'USD',
+          categoryName: item.category?.name || item.categoryName || 'Mylapore Specials',
+          dietaryTags: parseArrayField(item.dietaryTags),
+          spiceLevel: String(item.spiceLevel || 'MEDIUM').replace(/_/g, ' '),
+          isBlastChilled: item.isBlastChilled ?? true,
+          orderCountBadge: item.orderCountBadge || undefined,
+          actionPayload: {
+            type: 'VIEW_ITEM_DETAIL',
+            itemId: item.id,
+            itemSlug: item.slug
+          }
+        };
+      }),
+    [parseArrayField]
+  );
 
   const initSession = useCallback(async (): Promise<string | null> => {
     if (initInFlightRef.current) {
@@ -46,6 +86,13 @@ export function useMylaporeChat() {
         const data = await chatApi.initSession(outletId);
         setSessionToken(data.sessionToken);
         setSessionId(data.sessionId);
+
+        const initCats = data.displayBlocks?.[0]?.payload?.categories;
+        if (Array.isArray(initCats)) {
+          categoriesRef.current = initCats;
+        }
+        // Silently prefetch menu catalog into apiCache so category clicks & dish modals render instantaneously.
+        void api.getMenuItems().catch(() => {});
 
         const welcomeMsg: ChatMessage = {
           id: `welcome-${Date.now()}`,
@@ -151,6 +198,119 @@ export function useMylaporeChat() {
           return;
         }
 
+        // Sub-millisecond instant local answers for greetings, menu browse, category & dietary chips
+        const qLower = trimmed.toLowerCase();
+        if (
+          categoriesRef.current.length > 0 &&
+          /^(?:hi|hello|hey|namaskaram|vanakkam|good\s+(?:morning|afternoon|evening)|greetings)[!.?,\s]*$/i.test(trimmed)
+        ) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `instant-${Date.now()}`,
+              sender: 'agent',
+              text: 'Namaskaram! Welcome to Mylapore Express. Choose a category below or ask me about dishes, dietary options (Vegan, Jain, Gluten-Free), spice levels, orders, or live support.',
+              timestamp: new Date(),
+              executionMode: 'SIMPLE_MENU',
+              displayBlocks: [{ type: 'category_buttons', payload: { categories: categoriesRef.current } }]
+            }
+          ]);
+          return;
+        }
+
+        if (/^(?:thanks|thank you|thx|ok|okay|got it|cool|great|bye|goodbye)[!.?,\s]*$/i.test(trimmed)) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `instant-${Date.now()}`,
+              sender: 'agent',
+              text: 'You are most welcome! Let me know anytime if you would like dish recommendations, allergen details, or help with an order.',
+              timestamp: new Date(),
+              executionMode: 'SIMPLE_MENU'
+            }
+          ]);
+          return;
+        }
+
+        if (
+          categoriesRef.current.length > 0 &&
+          /^(?:(?:show|browse|open|see|view)\s+(?:the\s+)?(?:menu|categories)|show\s+menu\s+categories|menu\s+categories|categories|menu)[!.?\s]*$/i.test(trimmed)
+        ) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `instant-${Date.now()}`,
+              sender: 'agent',
+              text: 'Here are our menu categories. Select any category to explore our freshly blast-chilled dishes:',
+              timestamp: new Date(),
+              executionMode: 'SIMPLE_MENU',
+              displayBlocks: [{ type: 'category_buttons', payload: { categories: categoriesRef.current } }]
+            }
+          ]);
+          return;
+        }
+
+        const catMatch = qLower.match(/^(?:show\s+dishes\s+in|browse\s+category)\s+(.+?)[!.?\s]*$/i);
+        if (catMatch && categoriesRef.current.length > 0) {
+          const targetCat = catMatch[1].trim();
+          const matchedCat = categoriesRef.current.find(
+            (c: any) =>
+              c.name?.toLowerCase() === targetCat ||
+              c.slug?.toLowerCase() === targetCat ||
+              c.slug?.replace(/-/g, ' ') === targetCat
+          );
+          if (matchedCat) {
+            const allCatalog = await api.getMenuItems();
+            const catItems = (allCatalog || []).filter(
+              (item: any) =>
+                item?.isAvailable !== false &&
+                (item?.category?.slug === matchedCat.slug ||
+                  item?.category?.name?.toLowerCase() === matchedCat.name?.toLowerCase())
+            );
+            const cards = toMenuCards(catItems);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `instant-cat-${Date.now()}`,
+                sender: 'agent',
+                text: `Here are the dishes in **${matchedCat.name}**:`,
+                timestamp: new Date(),
+                executionMode: 'SIMPLE_MENU',
+                displayBlocks: cards.length
+                  ? [{ type: 'menu_item_list', payload: { items: cards, count: cards.length } }]
+                  : []
+              }
+            ]);
+            return;
+          }
+        }
+
+        const dietMatch = qLower.match(/^show\s+(vegan|jain|gluten[- ]free)\s+(?:options|dishes|specials)[!.?\s]*$/i);
+        if (dietMatch) {
+          const rawDiet = dietMatch[1].toUpperCase().replace(/-/g, '_').replace(/\s+/g, '_');
+          const allCatalog = await api.getMenuItems();
+          const dietItems = (allCatalog || []).filter(
+            (item: any) =>
+              item?.isAvailable !== false &&
+              parseArrayField(item?.dietaryTags).includes(rawDiet)
+          );
+          const cards = toMenuCards(dietItems);
+          if (cards.length > 0) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `instant-diet-${Date.now()}`,
+                sender: 'agent',
+                text: `We found ${cards.length} dish${cards.length === 1 ? '' : 'es'} tagged **${rawDiet}**. Please check each dish's allergen information before ordering:`,
+                timestamp: new Date(),
+                executionMode: 'SIMPLE_MENU',
+                displayBlocks: [{ type: 'menu_item_list', payload: { items: cards, count: cards.length } }]
+              }
+            ]);
+            return;
+          }
+        }
+
         const streamId = `stream-${Date.now()}`;
         let streamBubbleAdded = false;
         const handleStreamDelta = (delta: string) => {
@@ -250,7 +410,7 @@ export function useMylaporeChat() {
         setIsLoading(false);
       }
     },
-    [sessionToken, isLoading, location?.zipCode, refreshCart, isExecutiveMode]
+    [sessionToken, isLoading, location?.zipCode, refreshCart, isExecutiveMode, toMenuCards, parseArrayField]
   );
 
   const connectExecutive = useCallback(
@@ -373,26 +533,55 @@ export function useMylaporeChat() {
   }, [isExecutiveMode, sessionToken]);
 
   const selectCategory = useCallback(
-    (categorySlug: string, categoryName: string) => {
-      sendMessage(`Show dishes in ${categoryName}`);
+    async (categorySlug: string, categoryName: string) => {
+      if (isLoading) return;
+      const userMsg: ChatMessage = {
+        id: `user-${Date.now()}`,
+        sender: 'user',
+        text: `Show dishes in ${categoryName}`,
+        timestamp: new Date()
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      setIsLoading(true);
+      setError(null);
+      try {
+        const allCatalog = await api.getMenuItems();
+        const catItems = (allCatalog || []).filter(
+          (item: any) =>
+            item?.isAvailable !== false &&
+            (item?.category?.slug === categorySlug ||
+              item?.category?.name?.toLowerCase() === categoryName.toLowerCase())
+        );
+        const cards = toMenuCards(catItems);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `cat-${Date.now()}`,
+            sender: 'agent',
+            text: `Here are the dishes in **${categoryName}**:`,
+            timestamp: new Date(),
+            executionMode: 'SIMPLE_MENU',
+            displayBlocks: cards.length
+              ? [{ type: 'menu_item_list', payload: { items: cards, count: cards.length } }]
+              : []
+          }
+        ]);
+      } catch {
+        // Fallback through backend if direct catalog fetch fails
+        setIsLoading(false);
+        await sendMessage(`Show dishes in ${categoryName}`);
+        return;
+      } finally {
+        setIsLoading(false);
+      }
     },
-    [sendMessage]
+    [isLoading, sendMessage, toMenuCards]
   );
 
   const viewItemDetail = useCallback(
     async (item: MenuItemCardData) => {
       try {
         const full: any = await api.getMenuItem(item.slug);
-        const parseArr = (v: any): string[] => {
-          if (Array.isArray(v)) return v;
-          if (typeof v !== 'string' || !v) return [];
-          try {
-            const p = JSON.parse(v);
-            return Array.isArray(p) ? p : [v];
-          } catch {
-            return v.split(',').map((s) => s.trim()).filter(Boolean);
-          }
-        };
         setSelectedItemDetail({
           id: full?.id || item.id,
           slug: full?.slug || item.slug,
@@ -403,11 +592,11 @@ export function useMylaporeChat() {
           priceMinor: item.priceMinor,
           currency: item.currency || 'USD',
           categoryName: full?.category?.name || item.categoryName,
-          dietaryTags: parseArr(full?.dietaryTags ?? item.dietaryTags),
-          spiceLevel: full?.spiceLevel || item.spiceLevel,
-          allergens: parseArr(full?.allergens),
+          dietaryTags: parseArrayField(full?.dietaryTags ?? item.dietaryTags),
+          spiceLevel: String(full?.spiceLevel || item.spiceLevel || 'MEDIUM').replace(/_/g, ' '),
+          allergens: parseArrayField(full?.allergens),
           allergensReviewed: full?.allergensReviewed ?? false,
-          ingredients: parseArr(full?.ingredients),
+          ingredients: parseArrayField(full?.ingredients),
           nutritionServing: full?.nutritionServing || 'Traditional single-pack portion',
           reheatingInstructions:
             full?.reheatingInstructions ||
@@ -418,7 +607,7 @@ export function useMylaporeChat() {
         sendMessage(`Tell me details about ${item.name}`);
       }
     },
-    [sendMessage]
+    [parseArrayField, sendMessage]
   );
 
   const resetChat = useCallback(async () => {

@@ -16,11 +16,11 @@ interface ChatInputProps {
 }
 
 const DEFAULT_PROMPTS: QuickPrompt[] = [
-  { label: '🍱 South Indian Meals', text: 'i want meals' },
-  { label: '🥞 Breakfast Tiffins', text: 'Show Breakfast Tiffins' },
+  { label: '🍛 Curries', text: 'Show dishes in Curries' },
+  { label: '🥞 Batters & Dosas', text: 'Show dishes in Batters' },
   { label: '🌱 Vegan Options', text: 'Show vegan options' },
   { label: '✨ Jain Specials', text: 'Show Jain options' },
-  { label: '☕ Filter Coffee', text: 'Show authentic South Indian beverages' }
+  { label: '☕ Beverages & Coffee', text: 'Show dishes in Beverages' }
 ];
 
 export const ChatInput: React.FC<ChatInputProps> = ({
