@@ -98,7 +98,7 @@ export default function SupportPage() {
               </div>
               <p>Subject: <strong>{ticketResult.subject}</strong></p>
               <p>Reference Ticket ID: <strong>{ticketResult.id}</strong></p>
-              <p>Salesforce Case Reference: <strong>{ticketResult.salesforceCaseId || 'Pending Sync'}</strong></p>
+              <p>Salesforce Case Reference: <strong>{ticketResult.salesforceCaseNumber || ticketResult.salesforceCaseId || 'Pending Sync'}</strong></p>
             </div>
           )}
 

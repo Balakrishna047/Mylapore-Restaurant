@@ -1,5 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
+import { PrismaService } from '../prisma/prisma.service';
 
 export interface EnhancedChatStartParams {
   customerName?: string | null;
@@ -29,6 +31,134 @@ export class SalesforceEnhancedChatService {
   private readonly logger = new Logger(SalesforceEnhancedChatService.name);
   private readonly sessions = new Map<string, ActiveMiawSession>();
   private static readonly SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+  private static readonly TOKEN_PREFIX = 'enc:v1:';
+
+  constructor(@Optional() private readonly prisma?: PrismaService) {}
+
+  private getEncryptionKey(): Buffer {
+    const secret =
+      process.env.ENCRYPTION_KEY ||
+      process.env.CHAT_HMAC_SECRET ||
+      'mylapore-dev-miaw-fallback-key';
+    return createHash('sha256').update(secret).digest();
+  }
+
+  private encryptToken(plaintext: string): string {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.getEncryptionKey(), iv);
+    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `${SalesforceEnhancedChatService.TOKEN_PREFIX}${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+  }
+
+  private decryptToken(stored: string): string | null {
+    try {
+      if (!stored.startsWith(SalesforceEnhancedChatService.TOKEN_PREFIX)) return null;
+      const parts = stored.slice(SalesforceEnhancedChatService.TOKEN_PREFIX.length).split(':');
+      if (parts.length !== 3) return null;
+      const [ivHex, tagHex, dataHex] = parts;
+      const iv = Buffer.from(ivHex, 'hex');
+      const tag = Buffer.from(tagHex, 'hex');
+      const data = Buffer.from(dataHex, 'hex');
+      const decipher = createDecipheriv('aes-256-gcm', this.getEncryptionKey(), iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  private getPrismaChatSession(): any | null {
+    const cs = (this.prisma as any)?.chatSession;
+    return cs && typeof cs.findUnique === 'function' ? cs : null;
+  }
+
+  private async loadSession(chatSessionId: string): Promise<ActiveMiawSession | null> {
+    const cached = this.sessions.get(chatSessionId);
+    if (cached) {
+      if (Date.now() - cached.createdAt <= SalesforceEnhancedChatService.SESSION_TTL_MS) {
+        return cached;
+      }
+      await this.clearPersistedSession(chatSessionId);
+      return null;
+    }
+
+    const cs = this.getPrismaChatSession();
+    if (!cs) return null;
+
+    const row = await cs
+      .findUnique({
+        where: { id: chatSessionId },
+        select: {
+          execConversationId: true,
+          execAccessToken: true,
+          execIntroMessageId: true,
+          execStartedAt: true
+        }
+      })
+      .catch(() => null);
+
+    if (!row?.execConversationId || !row?.execAccessToken || !row?.execStartedAt) {
+      return null;
+    }
+
+    const createdAt = new Date(row.execStartedAt).getTime();
+    if (!Number.isFinite(createdAt) || Date.now() - createdAt > SalesforceEnhancedChatService.SESSION_TTL_MS) {
+      await this.clearPersistedSession(chatSessionId);
+      return null;
+    }
+
+    const accessToken = this.decryptToken(row.execAccessToken);
+    if (!accessToken) {
+      await this.clearPersistedSession(chatSessionId);
+      return null;
+    }
+
+    const hydrated: ActiveMiawSession = {
+      conversationId: row.execConversationId,
+      accessToken,
+      createdAt,
+      introMessageId: row.execIntroMessageId || undefined
+    };
+    this.sessions.set(chatSessionId, hydrated);
+    return hydrated;
+  }
+
+  private async persistSession(chatSessionId: string, active: ActiveMiawSession): Promise<void> {
+    this.sessions.set(chatSessionId, active);
+    const cs = this.getPrismaChatSession();
+    if (!cs || typeof cs.update !== 'function') return;
+
+    await cs
+      .update({
+        where: { id: chatSessionId },
+        data: {
+          execConversationId: active.conversationId,
+          execAccessToken: this.encryptToken(active.accessToken),
+          execIntroMessageId: active.introMessageId ?? null,
+          execStartedAt: new Date(active.createdAt)
+        }
+      })
+      .catch((err: any) => this.logger.warn(`MIAW session DB persist skipped: ${err?.message}`));
+  }
+
+  private async clearPersistedSession(chatSessionId: string): Promise<void> {
+    this.sessions.delete(chatSessionId);
+    const cs = this.getPrismaChatSession();
+    if (!cs || typeof cs.update !== 'function') return;
+
+    await cs
+      .update({
+        where: { id: chatSessionId },
+        data: {
+          execConversationId: null,
+          execAccessToken: null,
+          execIntroMessageId: null,
+          execStartedAt: null
+        }
+      })
+      .catch(() => {});
+  }
 
   isConfigured(): boolean {
     if (process.env.SALESFORCE_MIAW_ENABLED === 'false') return false;
@@ -58,20 +188,13 @@ export class SalesforceEnhancedChatService {
     }
   }
 
-  hasActiveSession(chatSessionId: string): boolean {
-    const existing = this.sessions.get(chatSessionId);
-    if (!existing) return false;
-    if (Date.now() - existing.createdAt > SalesforceEnhancedChatService.SESSION_TTL_MS) {
-      this.sessions.delete(chatSessionId);
-      return false;
-    }
-    return true;
+  async hasActiveSession(chatSessionId: string): Promise<boolean> {
+    return Boolean(await this.loadSession(chatSessionId));
   }
 
-  getActiveConversationId(chatSessionId: string): string | null {
-    return this.hasActiveSession(chatSessionId)
-      ? this.sessions.get(chatSessionId)!.conversationId
-      : null;
+  async getActiveConversationId(chatSessionId: string): Promise<string | null> {
+    const active = await this.loadSession(chatSessionId);
+    return active ? active.conversationId : null;
   }
 
   async startExecutiveSession(
@@ -87,8 +210,8 @@ export class SalesforceEnhancedChatService {
 
     const { scrtUrl, orgId, esDeveloperName, channelName, queueName } = this.getConfig();
 
-    const existing = this.sessions.get(chatSessionId);
-    if (existing && this.hasActiveSession(chatSessionId)) {
+    const existing = await this.loadSession(chatSessionId);
+    if (existing) {
       return {
         connected: true,
         conversationId: existing.conversationId,
@@ -204,7 +327,7 @@ export class SalesforceEnhancedChatService {
         this.logger.warn(`MIAW intro message error: ${err.message}`);
       }
 
-      this.sessions.set(chatSessionId, {
+      await this.persistSession(chatSessionId, {
         conversationId,
         accessToken,
         createdAt: Date.now(),
@@ -233,8 +356,8 @@ export class SalesforceEnhancedChatService {
     chatSessionId: string,
     text: string
   ): Promise<{ sent: boolean; entryId?: string; conversationId?: string }> {
-    const active = this.sessions.get(chatSessionId);
-    if (!active || !this.hasActiveSession(chatSessionId)) {
+    const active = await this.loadSession(chatSessionId);
+    if (!active) {
       return { sent: false };
     }
 
@@ -260,6 +383,9 @@ export class SalesforceEnhancedChatService {
     });
 
     if (!res.ok) {
+      if (res.status === 404 || res.status === 410) {
+        await this.clearPersistedSession(chatSessionId);
+      }
       this.logger.warn(`MIAW send message failed: HTTP ${res.status}`);
       return { sent: false };
     }
@@ -270,8 +396,8 @@ export class SalesforceEnhancedChatService {
     chatSessionId: string,
     afterTimestamp = 0
   ): Promise<{ connected: boolean; sessionEnded?: boolean; conversationId: string | null; entries: EnhancedChatEntry[] }> {
-    const active = this.sessions.get(chatSessionId);
-    if (!active || !this.hasActiveSession(chatSessionId)) {
+    const active = await this.loadSession(chatSessionId);
+    if (!active) {
       return { connected: false, conversationId: null, entries: [] };
     }
 
@@ -287,7 +413,7 @@ export class SalesforceEnhancedChatService {
     );
 
     if (res.status === 404 || res.status === 410) {
-      this.sessions.delete(chatSessionId);
+      await this.clearPersistedSession(chatSessionId);
       return { connected: false, sessionEnded: true, conversationId: null, entries: [] };
     }
     if (!res.ok) {
@@ -360,7 +486,7 @@ export class SalesforceEnhancedChatService {
     }
 
     if (sessionEnded) {
-      this.sessions.delete(chatSessionId);
+      await this.clearPersistedSession(chatSessionId);
     }
 
     parsed.sort((a, b) => a.timestamp - b.timestamp);
@@ -373,11 +499,11 @@ export class SalesforceEnhancedChatService {
   }
 
   async closeSession(chatSessionId: string): Promise<{ closed: boolean }> {
-    const active = this.sessions.get(chatSessionId);
+    const active = await this.loadSession(chatSessionId);
+    await this.clearPersistedSession(chatSessionId);
     if (!active) return { closed: true };
 
     const { scrtUrl, esDeveloperName } = this.getConfig();
-    this.sessions.delete(chatSessionId);
     await fetch(
       `${scrtUrl}/iamessage/api/v2/conversation/${active.conversationId}?esDeveloperName=${encodeURIComponent(esDeveloperName)}`,
       {

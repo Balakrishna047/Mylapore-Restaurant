@@ -142,6 +142,8 @@ export class ChatService {
       : 'Namaskaram! Welcome to Mylapore Express. I am your authentic South Indian culinary guide. How may I assist you with our freshly blast-chilled delicacies today?';
 
     const executionMode: ExecutionMode = this.agentService.isConfigured() ? 'AGENTFORCE' : 'SIMPLE_MENU';
+    const activeExecutiveConvId =
+      (await this.enhancedChatService?.getActiveConversationId?.(session.id)) ?? null;
 
     return {
       sessionToken: session.sessionToken,
@@ -153,6 +155,8 @@ export class ChatService {
       customerName: effectiveName,
       customerEmail: verifiedUser?.email ?? null,
       cartToken: session.cartToken ?? null,
+      executiveConnected: Boolean(activeExecutiveConvId),
+      executiveConversationId: activeExecutiveConvId,
       welcomeMessage,
       displayBlocks: [categoryBlock]
     };

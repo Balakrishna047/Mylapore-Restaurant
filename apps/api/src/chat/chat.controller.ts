@@ -10,6 +10,7 @@ import {
   BadRequestException
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader, ApiBearerAuth } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
 import { ChatService } from './chat.service';
 import { SessionLockGuard } from './session-lock.guard';
@@ -47,6 +48,7 @@ export class ChatController {
 
   @Post('session')
   @UseGuards(OptionalJwtAuthGuard)
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Initialize or resume a guest or authenticated customer chat session',
@@ -63,6 +65,7 @@ export class ChatController {
 
   @Post('turn')
   @UseGuards(SessionLockGuard)
+  @Throttle({ default: { limit: 25, ttl: 60000 } })
   @ApiOperation({
     summary: 'Execute a conversational turn with Agentforce & Grounded Backend',
     operationId: 'chatExecuteTurn'
@@ -123,6 +126,7 @@ export class ChatController {
   }
 
   @Post('executive/connect')
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
   @ApiOperation({
     summary: 'Connect an active chat session to a live customer executive via Salesforce Enhanced Chat (MIAW)',
     operationId: 'chatConnectExecutive'
@@ -137,6 +141,7 @@ export class ChatController {
   }
 
   @Post('executive/message')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @ApiOperation({
     summary: 'Send a customer message to the active Salesforce Enhanced Chat executive session',
     operationId: 'chatSendExecutiveMessage'
@@ -151,6 +156,7 @@ export class ChatController {
   }
 
   @Get('executive/messages')
+  @Throttle({ default: { limit: 45, ttl: 60000 } })
   @ApiOperation({
     summary: 'Poll live replies from the Salesforce Service Console customer executive',
     operationId: 'chatGetExecutiveMessages'

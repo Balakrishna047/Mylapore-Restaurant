@@ -52,6 +52,10 @@ export class SupportService {
       orderNumber: data.orderId
     });
 
+    const sfCaseNumber = sfResult.salesforceCaseId
+      ? (await this.salesforceAdapter.getCaseNumberById?.(sfResult.salesforceCaseId).catch(() => null)) ?? null
+      : null;
+
     // 2. Persist in local PostgreSQL
     const ticket = await this.prisma.supportTicket.create({
       data: {
@@ -80,6 +84,9 @@ export class SupportService {
       salesforceCaseId: sfResult.salesforceCaseId
     });
 
-    return ticket;
+    return {
+      ...ticket,
+      salesforceCaseNumber: sfCaseNumber
+    };
   }
 }

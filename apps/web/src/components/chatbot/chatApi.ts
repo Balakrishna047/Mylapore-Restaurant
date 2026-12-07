@@ -1,7 +1,7 @@
 import { ChatDisplayBlock, CategoryButton, MenuItemCardData, MenuItemDetailData } from './chat.types';
 
 const CHAT_SESSION_KEY = 'mylapore_chat_session_token';
-const FALLBACK_API = 'https://mylapore-express-api.onrender.com/api/v1';
+const FALLBACK_API = process.env.NEXT_PUBLIC_API_URL || 'https://mylapore-express-api.onrender.com/api/v1';
 const TURN_REQUEST_TIMEOUT_MS = 30_000;
 
 function getApiBases(): string[] {
@@ -138,6 +138,8 @@ export interface InitSessionResponse {
   customerName?: string | null;
   customerEmail?: string | null;
   cartToken?: string | null;
+  executiveConnected?: boolean;
+  executiveConversationId?: string | null;
   displayBlocks: ChatDisplayBlock[];
 }
 

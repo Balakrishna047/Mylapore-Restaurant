@@ -1,9 +1,9 @@
 import { OrderAccess, orderAccessHeaders } from './orderAccess';
-const rawApiUrl = process.env.API_URL || (process.env.NODE_ENV === 'production' ? 'https://mylapore-express-api.onrender.com' : 'http://localhost:4000');
+const rawApiUrl = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === 'production' ? 'https://mylapore-express-api.onrender.com' : 'http://localhost:4000');
 const normalizedUrl = rawApiUrl.startsWith('http') ? rawApiUrl : `http://${rawApiUrl}:4000`;
 const serverApiBase = normalizedUrl.endsWith('/api/v1') ? normalizedUrl : `${normalizedUrl.replace(/\/+$/, '')}/api/v1`;
 
-const FALLBACK_API = 'https://mylapore-express-api.onrender.com/api/v1';
+const FALLBACK_API = process.env.NEXT_PUBLIC_API_URL || 'https://mylapore-express-api.onrender.com/api/v1';
 
 function getAuthHeader(): Record<string, string> {
   if (typeof window === 'undefined') return {};

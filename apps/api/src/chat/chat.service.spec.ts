@@ -1,6 +1,7 @@
 import { ChatService } from './chat.service';
 import { DisplayBlockService } from './display-block.service';
 import { SalesforceEnhancedChatService } from './salesforce-enhanced-chat.service';
+import { SupportService } from '../support/support.service';
 
 const policyMock: any = {
   getText: jest.fn().mockResolvedValue(null),
@@ -428,5 +429,122 @@ describe('ChatService (Chat BFF)', () => {
       if (prev.dep === undefined) delete process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME;
       else process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME = prev.dep;
     }
+  });
+
+  it('persists encrypted MIAW executive tokens in Prisma and resumes on a fresh service instance', async () => {
+    const prev = {
+      enabled: process.env.SALESFORCE_MIAW_ENABLED,
+      scrt: process.env.SALESFORCE_MIAW_SCRT_URL,
+      org: process.env.SALESFORCE_MIAW_ORG_ID,
+      dep: process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME,
+      hmac: process.env.CHAT_HMAC_SECRET
+    };
+    const origFetch = global.fetch;
+    try {
+      process.env.SALESFORCE_MIAW_ENABLED = 'true';
+      process.env.SALESFORCE_MIAW_SCRT_URL = 'https://example.my.salesforce-scrt.com';
+      process.env.SALESFORCE_MIAW_ORG_ID = '00D000000000001AAA';
+      process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME = 'Example_Deployment';
+      process.env.CHAT_HMAC_SECRET = 'test-hmac-secret-for-encryption-0123456789';
+
+      let storedRow: any = null;
+      const sharedPrisma: any = {
+        chatSession: {
+          update: jest.fn().mockImplementation(async ({ data }) => {
+            storedRow = { ...data };
+            return storedRow;
+          }),
+          findUnique: jest.fn().mockImplementation(async () => storedRow)
+        }
+      };
+
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ accessToken: 'secret-miaw-jwt-token' })
+        })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      global.fetch = fetchMock as any;
+
+      const writerService = new SalesforceEnhancedChatService(sharedPrisma);
+      const started = await writerService.startExecutiveSession('sess-db-1', {
+        customerName: 'Asha',
+        customerEmail: 'asha@example.com'
+      });
+
+      expect(started.connected).toBe(true);
+      expect(started.conversationId).toBeTruthy();
+      expect(storedRow?.execAccessToken).toMatch(/^enc:v1:/);
+      expect(storedRow?.execAccessToken).not.toContain('secret-miaw-jwt-token');
+
+      // Simulate cold instance / different replica with empty in-memory Map
+      const readerService = new SalesforceEnhancedChatService(sharedPrisma);
+      const resumedConvId = await readerService.getActiveConversationId('sess-db-1');
+      expect(resumedConvId).toBe(started.conversationId);
+
+      const sent = await readerService.sendCustomerMessage('sess-db-1', 'Hello after reload');
+      expect(sent.sent).toBe(true);
+      expect(sent.conversationId).toBe(started.conversationId);
+    } finally {
+      global.fetch = origFetch;
+      if (prev.enabled === undefined) delete process.env.SALESFORCE_MIAW_ENABLED;
+      else process.env.SALESFORCE_MIAW_ENABLED = prev.enabled;
+      if (prev.scrt === undefined) delete process.env.SALESFORCE_MIAW_SCRT_URL;
+      else process.env.SALESFORCE_MIAW_SCRT_URL = prev.scrt;
+      if (prev.org === undefined) delete process.env.SALESFORCE_MIAW_ORG_ID;
+      else process.env.SALESFORCE_MIAW_ORG_ID = prev.org;
+      if (prev.dep === undefined) delete process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME;
+      else process.env.SALESFORCE_MIAW_DEPLOYMENT_NAME = prev.dep;
+      if (prev.hmac === undefined) delete process.env.CHAT_HMAC_SECRET;
+      else process.env.CHAT_HMAC_SECRET = prev.hmac;
+    }
+  });
+
+  it('returns executiveConnected and executiveConversationId when resuming an active executive chat session', async () => {
+    mockPrisma.chatSession.findUnique.mockResolvedValue({
+      id: 'sess-exec-1',
+      sessionToken: 'resume-exec-token',
+      outletId: 'outlet-mylapore-001',
+      status: 'ACTIVE',
+      userId: null,
+      user: null,
+      cartToken: 'guest_valid_token_1234567890123456'
+    });
+    const enhancedChatMock: any = {
+      getActiveConversationId: jest.fn().mockResolvedValue('conv-miaw-db-1')
+    };
+
+    const service = new ChatService(mockPrisma, displayBlockService, policyMock, agentMock, adapterMock, enhancedChatMock);
+    const resumed = await service.createOrResumeSession('resume-exec-token');
+
+    expect(resumed.executiveConnected).toBe(true);
+    expect(resumed.executiveConversationId).toBe('conv-miaw-db-1');
+  });
+
+  it('returns friendly salesforceCaseNumber on SupportService.createSupportTicket when Case creation succeeds', async () => {
+    const prismaSupport: any = {
+      supportTicket: {
+        create: jest.fn().mockImplementation(async ({ data }) => ({ id: 'tkt-1', ...data }))
+      }
+    };
+    const sfSupportAdapter: any = {
+      createServiceCase: jest.fn().mockResolvedValue({ salesforceCaseId: '500gK00000ABC123QAQ' }),
+      getCaseNumberById: jest.fn().mockResolvedValue('00001055')
+    };
+    const outboxMock: any = { emitEvent: jest.fn().mockResolvedValue(undefined) };
+
+    const support = new SupportService(prismaSupport, sfSupportAdapter, outboxMock);
+    const created = await support.createSupportTicket({
+      customerName: 'Bala',
+      customerEmail: 'bala@example.com',
+      subject: 'Missing Chutney',
+      description: 'Please send extra chutney'
+    });
+
+    expect(created.salesforceCaseId).toBe('500gK00000ABC123QAQ');
+    expect(created.salesforceCaseNumber).toBe('00001055');
   });
 });

@@ -276,6 +276,41 @@ export class SalesforceAdapter {
     return false;
   }
 
+  async getCaseNumberById(caseId: string): Promise<string | null> {
+    if (!this.isEnabled) return null;
+    const safeCaseId = String(caseId || '').trim();
+    if (!/^[a-zA-Z0-9]{15,18}$/.test(safeCaseId)) return null;
+
+    const instanceUrl = process.env.SALESFORCE_INSTANCE_URL?.replace(/\/+$/, '');
+    let token = await this.getOAuthToken();
+    if (!instanceUrl || !token) return null;
+
+    try {
+      let res = await fetch(`${instanceUrl}/services/data/v62.0/sobjects/Case/${safeCaseId}?fields=CaseNumber`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json'
+        }
+      });
+      if (res.status === 401) {
+        token = await this.getOAuthToken(true);
+        if (token) {
+          res = await fetch(`${instanceUrl}/services/data/v62.0/sobjects/Case/${safeCaseId}?fields=CaseNumber`, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json'
+            }
+          });
+        }
+      }
+      if (!res.ok) return null;
+      const data: any = await res.json();
+      return typeof data?.CaseNumber === 'string' && data.CaseNumber ? data.CaseNumber : null;
+    } catch {
+      return null;
+    }
+  }
+
   async syncAgentInteraction(data: {
     interactionId: string;
     intent: string;

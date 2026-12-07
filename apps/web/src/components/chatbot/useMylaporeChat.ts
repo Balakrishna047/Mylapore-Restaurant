@@ -47,7 +47,19 @@ export function useMylaporeChat() {
         displayBlocks: data.displayBlocks
       };
 
-      setMessages([welcomeMsg]);
+      const initialMessages: ChatMessage[] = [welcomeMsg];
+      if (data.executiveConnected && data.executiveConversationId) {
+        setIsExecutiveMode(true);
+        setExecutiveConversationId(data.executiveConversationId);
+        initialMessages.push({
+          id: `exec-resume-${Date.now()}`,
+          sender: 'agent',
+          text: 'Resumed your active Customer Executive chat session.',
+          timestamp: new Date()
+        });
+      }
+
+      setMessages(initialMessages);
     } catch (err: any) {
       console.error('[MylaporeChat] Failed to initialize chat session:', err);
       setError('Unable to connect to the restaurant concierge. Please check your connection.');

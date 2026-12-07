@@ -290,6 +290,10 @@ model ChatSession {
   agentSessionId        String?
   agentSequence         Int                @default(0)
   agentSessionStartedAt DateTime?
+  execConversationId    String?
+  execAccessToken       String?
+  execIntroMessageId    String?
+  execStartedAt         DateTime?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
   turns         ChatTurn[]
