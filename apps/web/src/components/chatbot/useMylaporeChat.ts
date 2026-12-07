@@ -73,6 +73,33 @@ export function useMylaporeChat() {
     [parseArrayField]
   );
 
+  const createExecutiveWelcomeMessages = useCallback(
+    (systemText: string, caseRef?: string | null): ChatMessage[] => {
+      const now = Date.now();
+      return [
+        {
+          id: `exec-connected-${now}`,
+          sender: 'system',
+          senderName: 'Mylapore Support Queue',
+          text: systemText,
+          timestamp: new Date(now),
+          executionMode: 'ENHANCED_CHAT'
+        },
+        {
+          id: `exec-greeting-${now + 1}`,
+          sender: 'executive',
+          senderName: 'Mylapore Customer Support',
+          text: caseRef
+            ? `Vanakkam! Welcome to Mylapore Express Customer Care. Your Case ${caseRef} is linked to this chat — an executive will greet you shortly. Please feel free to share any extra details while we connect.`
+            : 'Vanakkam! Welcome to Mylapore Express Customer Care. An executive from our support queue is reviewing your request and will greet you shortly.',
+          timestamp: new Date(now + 1),
+          executionMode: 'ENHANCED_CHAT'
+        }
+      ];
+    },
+    []
+  );
+
   const initSession = useCallback(async (): Promise<string | null> => {
     if (initInFlightRef.current) {
       return initInFlightRef.current;
@@ -423,16 +450,13 @@ export function useMylaporeChat() {
           setIsExecutiveMode(true);
           setExecutiveConversationId(turnResult.executiveConversationId);
           lastExecTsRef.current = 0;
+          const activeCase = discoveredCase || recentCaseNumberRef.current;
           setMessages((prev) => [
             ...prev,
-            {
-              id: `exec-connected-${Date.now()}`,
-              sender: 'system',
-              senderName: 'Mylapore Support Queue',
-              text: 'Connected to Salesforce Enhanced Chat (Mylapore Support Queue). A live customer executive will join you here shortly.',
-              timestamp: new Date(),
-              executionMode: 'ENHANCED_CHAT'
-            }
+            ...createExecutiveWelcomeMessages(
+              'Connected to Salesforce Enhanced Chat (Mylapore Support Queue). A live customer executive will join you here shortly.',
+              activeCase
+            )
           ]);
         }
       } catch (err: any) {
@@ -470,14 +494,7 @@ export function useMylaporeChat() {
           lastExecTsRef.current = 0;
           setMessages((prev) => [
             ...prev,
-            {
-              id: `exec-join-${Date.now()}`,
-              sender: 'system',
-              senderName: 'Mylapore Support Queue',
-              text: res.message,
-              timestamp: new Date(),
-              executionMode: 'ENHANCED_CHAT'
-            }
+            ...createExecutiveWelcomeMessages(res.message, resolvedCaseNumber)
           ]);
         } else {
           setError(res.message);
