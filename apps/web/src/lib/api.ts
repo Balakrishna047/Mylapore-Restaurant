@@ -11,7 +11,7 @@ function getAuthHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-function getSessionToken(): string {
+export function getOrCreateGuestSessionToken(): string {
   if (typeof window === 'undefined') return '';
   let token = localStorage.getItem('mylapore_session_token');
   // Cart capability: must be unguessable (the API rejects short/weak tokens). Legacy short tokens are replaced.
@@ -20,6 +20,10 @@ function getSessionToken(): string {
     localStorage.setItem('mylapore_session_token', token);
   }
   return token;
+}
+
+function getSessionToken(): string {
+  return getOrCreateGuestSessionToken();
 }
 
 // In-memory cache for fast read operations
@@ -166,6 +170,8 @@ export const api = {
     request<any>(`/cart/items/${itemId}`, { method: 'PUT', body: JSON.stringify({ quantity }) }),
   removeCartItem: (itemId: string) =>
     request<any>(`/cart/items/${itemId}`, { method: 'DELETE' }),
+  mergeCart: (guestSessionToken: string) =>
+    request<any>('/cart/merge', { method: 'POST', body: JSON.stringify({ guestSessionToken }) }),
 
   // Checkout & Orders
   getQuote: (data: { orderType: string; couponCode?: string; tip?: number; deliveryAddressText?: string }) =>

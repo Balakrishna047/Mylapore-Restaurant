@@ -12,8 +12,8 @@ interface MenuItemDetailModalProps {
 }
 
 export const MenuItemDetailModal: React.FC<MenuItemDetailModalProps> = ({ item, onClose }) => {
-  const { addItem, openCart } = useCart();
-  const { success } = useToast();
+  const { addItem } = useCart();
+  const { success, error: toastError } = useToast();
   const [isAdding, setIsAdding] = useState(false);
   const [isAdded, setIsAdded] = useState(false);
 
@@ -42,6 +42,7 @@ export const MenuItemDetailModal: React.FC<MenuItemDetailModalProps> = ({ item, 
       setTimeout(() => setIsAdded(false), 2000);
     } catch (err) {
       console.error('Error adding to cart from modal:', err);
+      toastError?.('Could not add to cart', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setIsAdding(false);
     }
@@ -96,7 +97,7 @@ export const MenuItemDetailModal: React.FC<MenuItemDetailModalProps> = ({ item, 
                 {item.categoryName}
               </span>
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
-                <Flame className="w-3.5 h-3.5 text-red-500" /> Spice: {item.spiceLevel}
+                <Flame className="w-3.5 h-3.5 text-red-500" /> Spice: {String(item.spiceLevel || 'MEDIUM').replace(/_/g, ' ')}
               </span>
             </div>
             <h3 className="font-serif font-bold text-2xl text-stone-900 mt-1">

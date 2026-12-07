@@ -64,31 +64,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshUser();
   }, []);
 
+  const syncSessionAfterAuth = useCallback(async (newToken: string, newUser: User) => {
+    localStorage.setItem('mylapore_token', newToken);
+    setToken(newToken);
+    setUser(newUser);
+    try {
+      const guestToken = localStorage.getItem('mylapore_session_token');
+      if (guestToken && guestToken.length >= 32) {
+        await api.mergeCart(guestToken).catch(() => {});
+      }
+    } finally {
+      window.dispatchEvent(new Event('mylapore:auth-changed'));
+    }
+  }, []);
+
   const login = async (email: string, password: string) => {
     const res = await api.login({ email, password });
-    localStorage.setItem('mylapore_token', res.token);
-    setToken(res.token);
-    setUser(res.user);
+    await syncSessionAfterAuth(res.token, res.user);
   };
 
-  const loginWithGoogle = useCallback(async (credential: string) => {
-    const res = await api.googleLogin(credential);
-    localStorage.setItem('mylapore_token', res.token);
-    setToken(res.token);
-    setUser(res.user);
-  }, []);
+  const loginWithGoogle = useCallback(
+    async (credential: string) => {
+      const res = await api.googleLogin(credential);
+      await syncSessionAfterAuth(res.token, res.user);
+    },
+    [syncSessionAfterAuth]
+  );
 
   const register = async (data: { email: string; password: string; name: string; phone?: string }) => {
     const res = await api.register(data);
-    localStorage.setItem('mylapore_token', res.token);
-    setToken(res.token);
-    setUser(res.user);
+    await syncSessionAfterAuth(res.token, res.user);
   };
 
   const logout = () => {
     localStorage.removeItem('mylapore_token');
     setUser(null);
     setToken(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('mylapore:auth-changed'));
+    }
   };
 
   return (

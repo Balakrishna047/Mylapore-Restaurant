@@ -12,8 +12,8 @@ interface MenuItemCardProps {
 }
 
 export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails }) => {
-  const { addItem, openCart } = useCart();
-  const { success } = useToast();
+  const { addItem } = useCart();
+  const { success, error: toastError } = useToast();
   const [isAdding, setIsAdding] = useState(false);
   const [isAdded, setIsAdded] = useState(false);
 
@@ -41,6 +41,7 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails 
       setTimeout(() => setIsAdded(false), 2000);
     } catch (err) {
       console.error('Error adding to cart:', err);
+      toastError?.('Could not add to cart', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setIsAdding(false);
     }

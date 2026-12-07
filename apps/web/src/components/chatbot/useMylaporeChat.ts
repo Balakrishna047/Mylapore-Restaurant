@@ -60,7 +60,7 @@ export function useMylaporeChat() {
           currency: 'USD',
           categoryName: item.category?.name || item.categoryName || 'Mylapore Specials',
           dietaryTags: parseArrayField(item.dietaryTags),
-          spiceLevel: String(item.spiceLevel || 'MEDIUM').replace(/_/g, ' '),
+          spiceLevel: String(item.spiceLevel || 'MEDIUM'),
           isBlastChilled: item.isBlastChilled ?? true,
           orderCountBadge: item.orderCountBadge || undefined,
           actionPayload: {
@@ -200,6 +200,30 @@ export function useMylaporeChat() {
     }, 900);
     return () => clearTimeout(timer);
   }, [sessionToken, initSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleAuthChanged = () => {
+      const hasJwt = Boolean(localStorage.getItem('mylapore_token'));
+      if (!hasJwt) {
+        clearChatSessionToken();
+        setSessionToken(null);
+        setSessionId(null);
+        setExecutiveConversationId(null);
+        setIsExecutiveMode(false);
+        initAttemptedRef.current = false;
+        if (isOpen) {
+          void initSession();
+        }
+      } else if (sessionToken || getStoredChatSessionToken() || isOpen) {
+        initAttemptedRef.current = false;
+        void initSession();
+      }
+      void refreshCart();
+    };
+    window.addEventListener('mylapore:auth-changed', handleAuthChanged);
+    return () => window.removeEventListener('mylapore:auth-changed', handleAuthChanged);
+  }, [isOpen, sessionToken, initSession, refreshCart]);
 
   const openChat = useCallback(() => {
     setIsOpen(true);

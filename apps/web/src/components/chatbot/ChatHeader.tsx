@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { X, Minus, Plus, RotateCcw, Headphones } from 'lucide-react';
+import { X, Minus, Plus, RotateCcw, Headphones, ShoppingBag } from 'lucide-react';
+import { useCart } from '@/context/CartContext';
 
 interface ChatHeaderProps {
   onClose: () => void;
@@ -24,6 +25,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   onConnectExecutive,
   onDisconnectExecutive
 }) => {
+  const { itemCount, openCart } = useCart();
+
   return (
     <div
       className={`flex items-center justify-between gap-2 px-3 py-2.5 text-white border-b rounded-t-2xl shadow-md ${
@@ -60,6 +63,18 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
       </div>
 
       <div className="flex items-center gap-0.5 text-white/90 flex-shrink-0">
+        {itemCount > 0 && (
+          <button
+            type="button"
+            onClick={openCart}
+            title="View Cart"
+            aria-label={`View Cart (${itemCount} items)`}
+            className="relative inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[10px] font-bold text-white transition-colors cursor-pointer mr-0.5"
+          >
+            <ShoppingBag className="w-3 h-3" />
+            <span>{itemCount}</span>
+          </button>
+        )}
         {isExecutiveMode ? (
           onDisconnectExecutive && (
             <button

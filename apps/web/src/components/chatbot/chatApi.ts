@@ -1,4 +1,5 @@
 import { ChatDisplayBlock, CategoryButton, MenuItemCardData, MenuItemDetailData } from './chat.types';
+import { getOrCreateGuestSessionToken } from '@/lib/api';
 
 const CHAT_SESSION_KEY = 'mylapore_chat_session_token';
 const FALLBACK_API = process.env.NEXT_PUBLIC_API_URL || 'https://mylapore-express-api.onrender.com/api/v1';
@@ -185,7 +186,7 @@ export const chatApi = {
   async initSession(outletId?: string): Promise<InitSessionResponse> {
     const existingToken = getStoredChatSessionToken();
     const jwt = typeof window !== 'undefined' ? localStorage.getItem('mylapore_token') : null;
-    const guestCartToken = typeof window !== 'undefined' ? localStorage.getItem('mylapore_session_token') : null;
+    const guestCartToken = typeof window !== 'undefined' ? getOrCreateGuestSessionToken() : null;
     const headers: Record<string, string> = {};
     if (jwt) headers.Authorization = `Bearer ${jwt}`;
     if (guestCartToken) headers['x-session-token'] = guestCartToken;

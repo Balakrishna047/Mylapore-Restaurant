@@ -1,7 +1,15 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { api, warmUpApi } from '@/lib/api';
+
+const VALID_SPICE_LEVELS = new Set(['MILD', 'MEDIUM', 'HOT', 'EXTRA_HOT']);
+
+function normalizeSpiceLevel(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toUpperCase().replace(/\s+/g, '_');
+  return VALID_SPICE_LEVELS.has(normalized) ? normalized : undefined;
+}
 
 interface CartContextType {
   cart: any;
@@ -36,18 +44,23 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
   const [appliedCoupon, setAppliedCouponState] = useState<string | null>(null);
 
-  const refreshCart = async () => {
+  const refreshCart = useCallback(async () => {
     try {
       const data = await api.getCart();
       if (data) setCart(data);
     } catch (err) {
       console.warn('Cart sync pending:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     warmUpApi();
     refreshCart();
+
+    const onAuthChanged = () => {
+      void refreshCart();
+    };
+    window.addEventListener('mylapore:auth-changed', onAuthChanged);
 
     // Restore persistent coupon if any
     try {
@@ -56,7 +69,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
         setAppliedCouponState(savedCoupon);
       }
     } catch {}
-  }, []);
+
+    return () => {
+      window.removeEventListener('mylapore:auth-changed', onAuthChanged);
+    };
+  }, [refreshCart]);
 
   const openCart = () => setIsOpen(true);
   const closeCart = () => setIsOpen(false);
@@ -80,59 +97,62 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setIsOpen(true);
     }
 
-    // 2. Snapshot current cart for rollback if needed
-    const prevCart = cart || { items: [], subtotal: 0, itemCount: 0 };
-    const currentItems = [...(prevCart.items || [])];
-
-    // 3. Compute Optimistic Cart State immediately
+    // 2. Snapshot current cart for rollback if needed + compute optimistic state atomically
     const unitPrice = itemData.price !== undefined ? itemData.price : 12.99;
     const qtyToAdd = itemData.quantity || 1;
+    const cleanSpice = normalizeSpiceLevel(itemData.spiceLevel);
 
-    const existingIndex = currentItems.findIndex(
-      (i: any) =>
-        i.menuItemId === itemData.menuItemId &&
-        (itemData.variantId ? i.variantId === itemData.variantId : true) &&
-        (itemData.spiceLevel ? i.spiceLevel === itemData.spiceLevel : true)
-    );
+    let rollbackCart: any = null;
+    setCart((currentPrev: any) => {
+      const prevCart = currentPrev || { items: [], subtotal: 0, itemCount: 0 };
+      rollbackCart = prevCart;
+      const currentItems = [...(prevCart.items || [])];
 
-    let nextItems: any[];
-    if (existingIndex > -1) {
-      const existing = currentItems[existingIndex];
-      const newQty = existing.quantity + qtyToAdd;
-      nextItems = [...currentItems];
-      nextItems[existingIndex] = {
-        ...existing,
-        quantity: newQty,
-        totalPrice: Number((newQty * existing.unitPrice).toFixed(2)),
+      const existingIndex = currentItems.findIndex(
+        (i: any) =>
+          i.menuItemId === itemData.menuItemId &&
+          (itemData.variantId ? i.variantId === itemData.variantId : !i.variantId) &&
+          (cleanSpice ? i.spiceLevel === cleanSpice : !i.spiceLevel)
+      );
+
+      let nextItems: any[];
+      if (existingIndex > -1) {
+        const existing = currentItems[existingIndex];
+        const newQty = existing.quantity + qtyToAdd;
+        nextItems = [...currentItems];
+        nextItems[existingIndex] = {
+          ...existing,
+          quantity: newQty,
+          totalPrice: Number((newQty * existing.unitPrice).toFixed(2)),
+        };
+      } else {
+        nextItems = [
+          ...currentItems,
+          {
+            id: 'opt_' + Math.random().toString(36).substring(2, 9),
+            menuItemId: itemData.menuItemId,
+            name: itemData.name || 'Authentic Dish',
+            image: itemData.image || '',
+            quantity: qtyToAdd,
+            unitPrice: unitPrice,
+            totalPrice: Number((qtyToAdd * unitPrice).toFixed(2)),
+            variantId: itemData.variantId,
+            variantName: itemData.variantName,
+            spiceLevel: cleanSpice || 'MEDIUM',
+            isBlastChilled: true,
+          },
+        ];
+      }
+
+      const optimisticSubtotal = Number(nextItems.reduce((acc, item) => acc + item.totalPrice, 0).toFixed(2));
+      const optimisticItemCount = nextItems.reduce((acc, item) => acc + item.quantity, 0);
+
+      return {
+        ...prevCart,
+        items: nextItems,
+        subtotal: optimisticSubtotal,
+        itemCount: optimisticItemCount,
       };
-    } else {
-      nextItems = [
-        ...currentItems,
-        {
-          id: 'opt_' + Math.random().toString(36).substring(2, 9),
-          menuItemId: itemData.menuItemId,
-          name: itemData.name || 'Authentic Dish',
-          image: itemData.image || '',
-          quantity: qtyToAdd,
-          unitPrice: unitPrice,
-          totalPrice: Number((qtyToAdd * unitPrice).toFixed(2)),
-          variantId: itemData.variantId,
-          variantName: itemData.variantName,
-          spiceLevel: itemData.spiceLevel || 'MEDIUM',
-          isBlastChilled: true,
-        },
-      ];
-    }
-
-    const optimisticSubtotal = Number(nextItems.reduce((acc, item) => acc + item.totalPrice, 0).toFixed(2));
-    const optimisticItemCount = nextItems.reduce((acc, item) => acc + item.quantity, 0);
-
-    // Instant local state update (0ms user-perceived delay)
-    setCart({
-      ...prevCart,
-      items: nextItems,
-      subtotal: optimisticSubtotal,
-      itemCount: optimisticItemCount,
     });
 
     // 4. Background Server Synchronization
@@ -141,13 +161,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         menuItemId: itemData.menuItemId,
         quantity: itemData.quantity,
         variantId: itemData.variantId,
-        spiceLevel: itemData.spiceLevel,
+        ...(cleanSpice ? { spiceLevel: cleanSpice } : {}),
         specialInstructions: itemData.specialInstructions,
       });
       if (updated) setCart(updated);
     } catch (err: any) {
       console.error('Failed to sync item with server:', err);
-      setCart(prevCart);
+      if (rollbackCart) setCart(rollbackCart);
       throw err;
     }
   };
