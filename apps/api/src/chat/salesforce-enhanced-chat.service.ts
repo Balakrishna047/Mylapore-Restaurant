@@ -311,7 +311,10 @@ export class SalesforceEnhancedChatService {
 
       if (entryType === 'Message') {
         const msgText = String(
-          item?.entryPayload?.abstractMessage?.staticContent?.text || ''
+          item?.entryPayload?.abstractMessage?.staticContent?.text ??
+            item?.entryPayload?.abstractMessage?.text ??
+            item?.messageText ??
+            ''
         ).trim();
         if (!msgText) continue;
 

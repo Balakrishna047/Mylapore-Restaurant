@@ -12,6 +12,7 @@ export default function SupportPage() {
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [orderNumber, setOrderNumber] = useState('');
+  const [guestEmail, setGuestEmail] = useState('');
   const [priority, setPriority] = useState('NORMAL');
   const [ticketResult, setTicketResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -23,7 +24,7 @@ export default function SupportPage() {
       const res = await api.createSupportTicket({
         orderId: orderNumber.trim() || undefined,
         customerName: user ? user.name : 'Customer',
-        customerEmail: user ? user.email : 'customer@example.com',
+        customerEmail: user ? user.email : guestEmail.trim(),
         subject,
         description,
         priority
@@ -32,6 +33,7 @@ export default function SupportPage() {
       setSubject('');
       setDescription('');
       setOrderNumber('');
+      setGuestEmail('');
     } catch (err: any) {
       alert(err.message || 'Failed to submit support case');
     } finally {
@@ -57,7 +59,9 @@ export default function SupportPage() {
             <Phone className="w-5 h-5 text-[#D95338] mx-auto" />
             <h4 className="font-bold text-xs text-[#1C1917]">Call Our Kitchen</h4>
             <p className="text-xs font-semibold text-[#57534E]">{info.phone || 'Unavailable'}</p>
-            <span className="text-[10px] text-[#A8A29E]">11:00 AM - 10:00 PM PST</span>
+            <span className="text-[10px] text-[#A8A29E]">
+              {info.openingTime && info.closingTime ? `${info.openingTime} – ${info.closingTime}` : 'Daily kitchen hours'}
+            </span>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-[#E7DFD5] shadow-xs text-center space-y-2">
@@ -124,6 +128,20 @@ export default function SupportPage() {
                 </select>
               </div>
             </div>
+
+            {!user && (
+              <div>
+                <label className="block text-xs font-bold text-[#44403C] mb-1">Your Email</label>
+                <input
+                  type="email"
+                  required
+                  value={guestEmail}
+                  onChange={(e) => setGuestEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 text-xs bg-[#FAF4E8]/50 border border-[#E7DFD5] rounded-xl focus:outline-hidden"
+                />
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-bold text-[#44403C] mb-1">Subject</label>
