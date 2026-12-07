@@ -13,6 +13,10 @@ export const LoginSchema = z.object({
   password: z.string().min(1, 'Password is required')
 });
 
+export const GoogleAuthSchema = z.object({
+  credential: z.string().min(20, 'Valid Google ID credential token is required')
+});
+
 export const AddToCartSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
   quantity: z.number().int().min(1, 'Quantity must be at least 1').max(50, 'Max 50 items per order'),

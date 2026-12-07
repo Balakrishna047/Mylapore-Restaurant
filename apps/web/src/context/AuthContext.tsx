@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { api } from '@/lib/api';
 
 interface User {
@@ -9,6 +9,8 @@ interface User {
   name: string;
   phone?: string;
   role: string;
+  avatarUrl?: string | null;
+  authProvider?: string;
   addresses?: Array<{
     id?: string;
     street: string;
@@ -24,6 +26,7 @@ interface AuthContextType {
   token: string | null;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
+  loginWithGoogle: (credential: string) => Promise<void>;
   register: (data: { email: string; password: string; name: string; phone?: string }) => Promise<void>;
   logout: () => void;
   refreshUser: () => Promise<void>;
@@ -68,6 +71,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.user);
   };
 
+  const loginWithGoogle = useCallback(async (credential: string) => {
+    const res = await api.googleLogin(credential);
+    localStorage.setItem('mylapore_token', res.token);
+    setToken(res.token);
+    setUser(res.user);
+  }, []);
+
   const register = async (data: { email: string; password: string; name: string; phone?: string }) => {
     const res = await api.register(data);
     localStorage.setItem('mylapore_token', res.token);
@@ -88,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         token,
         isLoading,
         login,
+        loginWithGoogle,
         register,
         logout,
         refreshUser

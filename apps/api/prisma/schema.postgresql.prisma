@@ -10,7 +10,10 @@ datasource db {
 model User {
   id           String            @id @default(uuid())
   email        String            @unique
-  passwordHash String
+  passwordHash String?
+  googleId     String?           @unique
+  avatarUrl    String?
+  authProvider String            @default("LOCAL")
   name         String
   phone        String?
   role         String            @default("CUSTOMER")

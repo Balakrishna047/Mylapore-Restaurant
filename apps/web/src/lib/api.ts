@@ -184,8 +184,12 @@ export const api = {
     request<any>(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status, note }) }),
 
   // Auth
+  getAuthProviders: () =>
+    request<{ google: { enabled: boolean; clientId: string | null } }>('/auth/providers'),
   login: (data: { email: string; password: string }) =>
     request<any>('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
+  googleLogin: (credential: string) =>
+    request<any>('/auth/google', { method: 'POST', body: JSON.stringify({ credential }) }),
   register: (data: { email: string; password: string; name: string; phone?: string }) =>
     request<any>('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
   getMe: () => request<any>('/auth/me'),

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import GoogleSignInButton from '@/components/GoogleSignInButton';
 import { Lock, Mail, ArrowRight } from 'lucide-react';
 
 export default function LoginPage() {
@@ -100,6 +101,11 @@ export default function LoginPage() {
             )}
           </button>
         </form>
+
+        <GoogleSignInButton
+          onSuccess={() => router.push('/')}
+          onError={(msg) => setError(msg)}
+        />
 
         <div className="text-center text-xs text-[#78716C] pt-2">
           Don't have an account?{' '}

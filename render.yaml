@@ -71,6 +71,9 @@ services:
       # Browser origins allowed to call the API with credentials
       - key: CORS_ORIGINS
         value: "https://mylapore-express-web.onrender.com"
+      # Google OAuth 2.0 Web Client ID for "Sign in with Google" (ID token audience verification)
+      - key: GOOGLE_CLIENT_ID
+        sync: false
 
   # ===============================================
   # Mylapore Express - Next.js Frontend Web Service
@@ -89,3 +92,5 @@ services:
         value: 3000
       - key: API_URL
         value: https://mylapore-express-api.onrender.com
+      - key: NEXT_PUBLIC_GOOGLE_CLIENT_ID
+        sync: false
