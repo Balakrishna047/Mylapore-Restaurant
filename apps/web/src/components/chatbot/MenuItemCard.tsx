@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { MenuItemCardData } from './chat.types';
-import { Flame, Snowflake, Info, Plus, Check } from 'lucide-react';
+import { Flame, Snowflake, Info, Plus, Check, ShoppingBag } from 'lucide-react';
 import { useCart } from '@/context/CartContext';
 import { useToast } from '@/context/ToastContext';
 
@@ -12,15 +12,21 @@ interface MenuItemCardProps {
 }
 
 export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails }) => {
-  const { addItem } = useCart();
+  const { addItem, cart, openCart } = useCart();
   const { success, error: toastError } = useToast();
   const [isAdding, setIsAdding] = useState(false);
   const [isAdded, setIsAdded] = useState(false);
+
+  const inCartQty = (cart?.items || [])
+    .filter((i: any) => i.menuItemId === item.id || i.slug === item.slug)
+    .reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0);
 
   const handleAddToCart = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
       setIsAdding(true);
+      setIsAdded(true);
+      success?.('Added to Cart', `${item.name} (${item.priceFormatted})`);
       const priceVal = item.priceMinor
         ? item.priceMinor / 100
         : parseFloat(item.priceFormatted?.replace(/[^0-9.]/g, '') || '0');
@@ -34,12 +40,9 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails 
         spiceLevel: item.spiceLevel
       }, false);
 
-      setIsAdded(true);
-      if (success) {
-        success('Added to Cart', `${item.name} (${item.priceFormatted})`);
-      }
       setTimeout(() => setIsAdded(false), 2000);
     } catch (err) {
+      setIsAdded(false);
       console.error('Error adding to cart:', err);
       toastError?.('Could not add to cart', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -66,6 +69,19 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({ item, onViewDetails 
           <span className="absolute top-2 left-2 flex items-center gap-1 text-[10px] font-semibold bg-blue-900/90 text-blue-100 backdrop-blur-sm px-2 py-0.5 rounded-full border border-blue-400/30">
             <Snowflake className="w-2.5 h-2.5 text-blue-300" /> Blast-Chilled
           </span>
+        )}
+        {inCartQty > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openCart();
+            }}
+            className="absolute top-2 right-2 flex items-center gap-1 text-[10px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white px-2 py-0.5 rounded-full shadow border border-emerald-400/40 cursor-pointer"
+            title="Open Cart Drawer"
+          >
+            <ShoppingBag className="w-2.5 h-2.5" /> {inCartQty} in cart
+          </button>
         )}
         <span className="absolute bottom-2 right-2 text-xs font-bold bg-primary text-white px-2 py-0.5 rounded-md shadow border border-white/20">
           {item.priceFormatted}
