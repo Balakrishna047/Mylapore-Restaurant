@@ -29,28 +29,34 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
 
   return (
     <div
-      className={`flex items-center justify-between gap-1.5 px-2.5 py-2.5 text-white border-b rounded-t-2xl shadow-md ${
+      className={`flex items-center justify-between gap-1.5 px-3 py-2.5 border-b rounded-t-2xl shadow-sm ${
         isExecutiveMode
-          ? 'bg-gradient-to-r from-emerald-800 via-emerald-700 to-teal-700 border-emerald-600/40'
-          : 'bg-gradient-to-r from-amber-700 via-primary to-orange-700 border-amber-600/30'
+          ? 'bg-gradient-to-r from-emerald-800 via-emerald-700 to-teal-700 text-white border-emerald-600/40'
+          : 'bg-[#171321] text-white border-white/10'
       }`}
     >
       <div className="flex items-center gap-2 min-w-0 flex-1">
-        <div className="relative flex items-center justify-center w-9 h-9 rounded-full bg-white/20 border border-amber-200/40 text-amber-100 font-serif text-base font-bold shadow-inner flex-shrink-0">
-          {isExecutiveMode ? <Headphones className="w-4 h-4 text-white" /> : '🛕'}
-          <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-400 border-2 border-amber-700 rounded-full" />
-        </div>
+        {isExecutiveMode ? (
+          <div className="relative flex items-center justify-center w-9 h-9 rounded-full bg-white/20 border border-emerald-200/40 text-white font-bold shadow-inner flex-shrink-0">
+            <Headphones className="w-4 h-4 text-white" />
+            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-400 border-2 border-emerald-800 rounded-full" />
+          </div>
+        ) : (
+          <div className="relative w-9 h-9 rounded-full mylapore-orb-sm flex-shrink-0">
+            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-400 border-2 border-[#171321] rounded-full" />
+          </div>
+        )}
         <div className="flex flex-col min-w-0">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <h3 className="font-serif font-bold text-[14.5px] leading-tight tracking-wide text-white whitespace-nowrap">
-              {isExecutiveMode ? 'Customer Executive' : 'Mylapore Concierge'}
+          <div className="flex items-center gap-1.5">
+            <h3 className="font-bold text-sm leading-tight tracking-tight text-white whitespace-nowrap">
+              {isExecutiveMode ? 'Customer Executive' : 'Mylapore Agent'}
             </h3>
-            <span className="inline-flex items-center gap-1 text-[9.5px] font-bold bg-emerald-600 text-white px-1.5 py-0.5 rounded-full shadow-xs border border-emerald-400/50 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-pulse" />
-              {isExecutiveMode ? 'Enhanced Chat Live' : 'Salesforce Connected'}
+            <span className="inline-flex items-center gap-1 text-[9.5px] font-bold bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded-full border border-emerald-400/30 whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              {isExecutiveMode ? 'Enhanced Chat' : 'Online'}
             </span>
           </div>
-          <p className="text-[10.5px] text-amber-100/95 font-medium flex items-center gap-1 whitespace-nowrap">
+          <p className="text-[10.5px] text-purple-200/90 font-medium flex items-center gap-1 whitespace-nowrap">
             {isExecutiveMode ? (
               <span>🎧 Mylapore Support Queue</span>
             ) : (

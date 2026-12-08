@@ -4,61 +4,116 @@
 
 @layer base {
   :root {
-    --background: #FBF7F0;
-    --foreground: #1C1917;
+    --background: #F6F0FC;
+    --foreground: #171321;
     --surface: #FFFFFF;
-    --surface-muted: #FAF4E8;
-    --surface-subtle: #F5EFE6;
-    --border: #E7DFD5;
-    --border-subtle: #F0ECE1;
-    --primary: #D95338;
-    --primary-hover: #C84B31;
+    --surface-muted: #F9F5FC;
+    --surface-subtle: #F2EBF9;
+    --border: #E8DDF3;
+    --border-subtle: #F3ECFA;
+    --primary: #171321;
+    --primary-hover: #29223B;
     --primary-foreground: #FFFFFF;
-    --accent: #C8851A;
-    --accent-hover: #B07415;
+    --accent: #EA7B4D;
+    --accent-hover: #D96537;
     --accent-foreground: #FFFFFF;
-    --muted-foreground: #78716C;
+    --muted-foreground: #6E657E;
     --destructive: #DC2626;
     --destructive-foreground: #FFFFFF;
-    --success: #15803D;
+    --success: #16A34A;
     --success-foreground: #FFFFFF;
-    --warning: #D97706;
+    --warning: #EA7B4D;
     --warning-foreground: #FFFFFF;
   }
 
   .dark {
-    --background: #121110;
-    --foreground: #F5EFE6;
-    --surface: #1C1917;
-    --surface-muted: #292524;
-    --surface-subtle: #1F1B18;
-    --border: #38332E;
-    --border-subtle: #292524;
-    --primary: #E26D54;
-    --primary-hover: #EA836C;
-    --primary-foreground: #FFFFFF;
-    --accent: #E09F3E;
-    --accent-hover: #F2AC48;
-    --accent-foreground: #121110;
-    --muted-foreground: #A8A29E;
+    --background: #12101A;
+    --foreground: #F6F1FC;
+    --surface: #1B1726;
+    --surface-muted: #241F33;
+    --surface-subtle: #1E192B;
+    --border: #322B45;
+    --border-subtle: #282238;
+    --primary: #F28B5E;
+    --primary-hover: #FA9E74;
+    --primary-foreground: #171321;
+    --accent: #E89468;
+    --accent-hover: #F4A57B;
+    --accent-foreground: #171321;
+    --muted-foreground: #A89FBC;
     --destructive: #EF4444;
     --destructive-foreground: #FFFFFF;
     --success: #22C55E;
-    --success-foreground: #121110;
+    --success-foreground: #12101A;
     --warning: #F59E0B;
-    --warning-foreground: #121110;
+    --warning-foreground: #12101A;
   }
 }
 
 html,
 body {
   background-color: var(--background);
+  background-image:
+    radial-gradient(at 10% 12%, rgba(216, 180, 254, 0.35) 0px, transparent 52%),
+    radial-gradient(at 88% 18%, rgba(251, 207, 232, 0.38) 0px, transparent 48%),
+    radial-gradient(at 78% 84%, rgba(253, 186, 116, 0.25) 0px, transparent 50%),
+    radial-gradient(at 15% 88%, rgba(221, 214, 254, 0.32) 0px, transparent 48%);
+  background-attachment: fixed;
   color: var(--foreground);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   max-width: 100vw;
   overflow-x: hidden;
+}
+
+.dark body,
+html.dark body {
+  background-image:
+    radial-gradient(at 10% 12%, rgba(88, 28, 135, 0.25) 0px, transparent 52%),
+    radial-gradient(at 88% 20%, rgba(157, 23, 77, 0.18) 0px, transparent 48%);
+}
+
+/* Signature Glowing 3D Agent Orb (Designs 01, 02, 03, 05) */
+.mylapore-orb {
+  background: radial-gradient(
+    circle at 36% 34%,
+    #FFFDFB 0%,
+    #FFE5D0 26%,
+    #F6B089 56%,
+    #E6845E 82%,
+    #D67152 100%
+  );
+  box-shadow:
+    inset -12px -14px 28px rgba(190, 82, 52, 0.25),
+    inset 10px 10px 24px rgba(255, 255, 255, 0.85),
+    0 18px 45px -10px rgba(230, 132, 94, 0.45);
+}
+
+.mylapore-orb-sm {
+  background: radial-gradient(
+    circle at 35% 32%,
+    #FFFDFB 0%,
+    #FFE4CE 30%,
+    #F4A982 66%,
+    #DF7E5B 100%
+  );
+  box-shadow:
+    inset -3px -4px 8px rgba(190, 82, 52, 0.22),
+    0 6px 14px -4px rgba(223, 126, 91, 0.42);
+}
+
+.mylapore-mic-btn {
+  background: linear-gradient(135deg, #F6B96E 0%, #EA8058 55%, #DB5E5E 100%);
+  box-shadow: 0 10px 24px -6px rgba(234, 128, 88, 0.55);
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Custom accessible scrollbars */

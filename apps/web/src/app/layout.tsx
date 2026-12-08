@@ -5,6 +5,7 @@ import { ToastProvider } from '@/context/ToastContext';
 import { AuthProvider } from '@/context/AuthContext';
 import { CartProvider } from '@/context/CartContext';
 import { LocationProvider } from '@/context/LocationContext';
+import { ChatProvider } from '@/context/ChatContext';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import CartDrawer from '@/components/CartDrawer';
@@ -54,17 +55,19 @@ export default function RootLayout({
             <AuthProvider>
               <LocationProvider>
                 <CartProvider>
-                  <Header />
-                  <main className="flex-1">
-                    {children}
-                  </main>
-                  <Footer />
-                  <CartDrawer />
-                  <MobileCartBar />
-                  <LocationModal />
+                  <ChatProvider>
+                    <Header />
+                    <main className="flex-1">
+                      {children}
+                    </main>
+                    <Footer />
+                    <CartDrawer />
+                    <MobileCartBar />
+                    <LocationModal />
 
-                  {/* Native Grounded Mylapore Express v2.7 Agentforce Chatbot Suite */}
-                  <ChatWidget />
+                    {/* Native Grounded Mylapore Express Agentforce + Voice Concierge Suite */}
+                    <ChatWidget />
+                  </ChatProvider>
                 </CartProvider>
               </LocationProvider>
             </AuthProvider>

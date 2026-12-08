@@ -184,7 +184,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }, [messages.length, isLoading, hasActiveStream, streamingLength]);
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#FAF7F2]">
+    <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-gradient-to-b from-[#FAF5FE] to-[#FDF5FA]">
       {/* Show Welcome Screen if empty or first turn */}
       {messages.length === 0 && (
         <WelcomeScreen onSelectPrompt={onSelectPrompt} disabled={isLoading} />
@@ -210,25 +210,23 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
             key={msg.id}
             className={`flex flex-col ${isInbound ? 'items-start' : 'items-end'}`}
           >
-            <div className="flex items-start gap-2 max-w-[90%]">
+            <div className="flex items-start gap-2.5 max-w-[92%]">
               {isInbound && (
-                <div
-                  className={`w-8 h-8 rounded-full text-white flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 mt-0.5 ${
-                    isExecutive
-                      ? 'bg-gradient-to-tr from-emerald-700 to-teal-600'
-                      : 'bg-gradient-to-tr from-amber-700 to-primary'
-                  }`}
-                >
-                  {isExecutive ? <Headphones className="w-4 h-4 text-white" /> : '🛕'}
-                </div>
+                isExecutive ? (
+                  <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-emerald-700 to-teal-600 text-white flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 mt-0.5">
+                    <Headphones className="w-4 h-4 text-white" />
+                  </div>
+                ) : (
+                  <div className="w-8 h-8 rounded-full mylapore-orb-sm flex-shrink-0 mt-0.5" />
+                )
               )}
               <div
-                className={`p-3 rounded-2xl text-xs sm:text-sm leading-relaxed ${
+                className={`p-3.5 rounded-2xl text-xs sm:text-sm leading-relaxed ${
                   isExecutive
                     ? 'bg-emerald-50 text-stone-900 border border-emerald-300 shadow-xs rounded-tl-sm'
                     : isInbound
-                    ? 'bg-white text-stone-900 border border-amber-200/80 shadow-xs rounded-tl-sm'
-                    : 'bg-primary text-white shadow-xs rounded-tr-sm'
+                    ? 'bg-white text-[#171321] border border-purple-100 shadow-xs rounded-tl-sm'
+                    : 'bg-[#171321] text-white shadow-sm rounded-tr-sm'
                 }`}
               >
                 {isExecutive && (
@@ -310,8 +308,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 )}
               </div>
               {!isInbound && (
-                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary to-amber-700 text-white flex items-center justify-center text-xs font-bold shadow-xs flex-shrink-0 mt-0.5">
-                  <User className="w-4 h-4 text-white" />
+                <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-purple-300 to-pink-300 text-[#171321] flex items-center justify-center text-[10px] font-bold shadow-xs flex-shrink-0 mt-0.5">
+                  You
                 </div>
               )}
             </div>
@@ -373,16 +371,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
       {/* Loading indicator */}
       {isLoading && !hasActiveStream && (
-        <div className="flex items-center gap-2 text-stone-600 text-xs px-2 py-1">
-          <div className="w-8 h-8 rounded-full bg-amber-600/20 text-amber-700 flex items-center justify-center text-xs font-bold">
-            🛕
-          </div>
-          <div className="flex items-center gap-1.5 p-2.5 rounded-xl bg-white border border-amber-200/80 shadow-xs">
-            <span className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce"></span>
-            <span className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce [animation-delay:0.2s]"></span>
-            <span className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce [animation-delay:0.4s]"></span>
-            <span className="text-[11px] text-stone-600 font-medium pl-1 flex items-center gap-1">
-              <span>Preparing response...</span>
+        <div className="flex items-center gap-2.5 text-[#6E657E] text-xs px-2 py-1">
+          <div className="w-8 h-8 rounded-full mylapore-orb-sm flex-shrink-0 animate-pulse" />
+          <div className="flex items-center gap-1.5 p-2.5 rounded-2xl bg-white border border-purple-100 shadow-xs">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#171321] animate-bounce"></span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[#EA7B4D] animate-bounce [animation-delay:0.2s]"></span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[#171321] animate-bounce [animation-delay:0.4s]"></span>
+            <span className="text-[11px] text-[#4D445E] font-medium pl-1">
+              Finding dishes...
             </span>
           </div>
         </div>

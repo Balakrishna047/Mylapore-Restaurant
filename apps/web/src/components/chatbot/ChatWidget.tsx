@@ -1,17 +1,19 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useMylaporeChat } from './useMylaporeChat';
+import { useChat } from '@/context/ChatContext';
 import { ChatLauncher } from './ChatLauncher';
 import { ChatHeader } from './ChatHeader';
 import { ChatMessageList } from './ChatMessageList';
 import { ChatInput } from './ChatInput';
 import { MenuItemDetail } from './MenuItemDetail';
+import { VoiceOrderModal } from './VoiceOrderModal';
 
 export const ChatWidget: React.FC = () => {
   const {
     isOpen,
     isMinimized,
+    isVoiceOpen,
     messages,
     isLoading,
     error,
@@ -21,6 +23,8 @@ export const ChatWidget: React.FC = () => {
     openChat,
     closeChat,
     toggleMinimize,
+    openVoice,
+    closeVoice,
     sendMessage,
     selectCategory,
     viewItemDetail,
@@ -29,7 +33,7 @@ export const ChatWidget: React.FC = () => {
     disconnectExecutive,
     resetChat,
     prewarmSession
-  } = useMylaporeChat();
+  } = useChat();
 
   const [mounted, setMounted] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
@@ -129,16 +133,28 @@ export const ChatWidget: React.FC = () => {
                 onSendMessage={sendMessage}
                 isLoading={isLoading}
                 quickPrompts={isExecutiveMode ? [] : undefined}
+                onOpenVoice={isExecutiveMode ? undefined : openVoice}
                 placeholder={
                   isExecutiveMode
                     ? 'Message your Customer Executive...'
-                    : 'Ask about dosas, vegan dishes, ingredients...'
+                    : 'I want something spicy under $15...'
                 }
               />
             </>
           )}
         </div>
       )}
+
+      {/* Voice Craving Modal (Design 03) */}
+      <VoiceOrderModal
+        isOpen={isVoiceOpen}
+        onClose={closeVoice}
+        onSubmitQuery={async (query) => {
+          openChat();
+          await sendMessage(query);
+        }}
+        onOpenTextChat={openChat}
+      />
 
       {/* Item Detail Recipe & Allergen Modal */}
       <MenuItemDetail

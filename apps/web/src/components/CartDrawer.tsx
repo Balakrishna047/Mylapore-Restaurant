@@ -6,7 +6,7 @@ import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import { useLocation } from '@/context/LocationContext';
 import { useToast } from '@/context/ToastContext';
-import { X, Trash2, Plus, Minus, ArrowRight, Snowflake, MapPin, Tag, Lock } from 'lucide-react';
+import { X, Trash2, Plus, Minus, ArrowRight, Snowflake, MapPin, Tag, Lock, Sparkles, Check } from 'lucide-react';
 
 export default function CartDrawer() {
   const {
@@ -241,10 +241,29 @@ export default function CartDrawer() {
           {/* Footer & Checkout Breakdown */}
           {items.length > 0 && (
             <div className="border-t border-border p-4 sm:p-5 bg-surface-muted space-y-3 shrink-0 pb-6">
-              {/* Freshness Callout */}
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300 text-[11px]">
-                <Snowflake className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Blast-chilled at 38°F with insulated cooling totes</span>
+              {/* Optimization Banner & Freshness Callout (Design 04) */}
+              <div
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-white text-[11px]"
+                style={{
+                  background: 'linear-gradient(135deg, #171321 0%, #241D35 60%, #4E313A 100%)'
+                }}
+              >
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>Agent optimised · {isFreeDelivery ? 'Free delivery unlocked' : 'Blast-chilled at 38°F'}</span>
+                </span>
+                {!appliedCoupon && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyCoupon('MYLAPORE15');
+                      toast.success('Best Coupon Applied', 'MYLAPORE15 (15% off) activated.');
+                    }}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-amber-200 cursor-pointer shrink-0 flex items-center gap-1"
+                  >
+                    <Check className="w-3 h-3" /> 15% Off
+                  </button>
+                )}
               </div>
 
               {/* Coupon input */}
@@ -308,21 +327,26 @@ export default function CartDrawer() {
                 </div>
               </div>
 
-              {/* Checkout Button */}
+              {/* Checkout Button (Design 04) */}
               <div className="pt-1 space-y-1.5">
                 {!user && (
                   <p className="text-[11px] text-muted-foreground flex items-center justify-center gap-1.5">
-                    <Lock className="w-3 h-3 text-primary shrink-0" />
+                    <Lock className="w-3 h-3 text-[#EA7B4D] shrink-0" />
                     <span>Sign in required to place an order — your cart stays saved.</span>
                   </p>
                 )}
                 <Link
                   href="/checkout"
                   onClick={closeCart}
-                  className="w-full py-3.5 bg-primary hover:bg-primary-hover active:scale-[0.98] text-primary-foreground font-bold text-xs uppercase tracking-wider rounded-xl shadow-md flex items-center justify-center gap-2 transition-all min-h-[46px]"
+                  className="w-full p-1.5 pl-5 bg-[#171321] hover:bg-[#272038] active:scale-[0.98] text-white font-bold text-xs tracking-wide rounded-full shadow-lg flex items-center justify-between transition-all min-h-[48px]"
                 >
-                  <span>{user ? 'Proceed to Checkout' : 'Sign In & Checkout'}</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span className="flex items-center gap-2">
+                    <span>{user ? 'Place order' : 'Sign In & Checkout'}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="px-4 py-2 rounded-full mylapore-mic-btn text-white text-xs font-extrabold shadow-sm">
+                    ${total.toFixed(2)}
+                  </span>
                 </Link>
               </div>
             </div>

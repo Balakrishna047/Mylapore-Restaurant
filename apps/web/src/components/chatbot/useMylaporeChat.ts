@@ -12,11 +12,12 @@ import {
 import { chatApi, clearChatSessionToken, getStoredChatSessionToken } from './chatApi';
 import { api } from '@/lib/api';
 
-export function useMylaporeChat() {
+export function useMylaporeChatState() {
   const { location } = useLocation();
   const { refreshCart } = useCart();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
+  const [isVoiceOpen, setIsVoiceOpen] = useState(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -706,9 +707,21 @@ export function useMylaporeChat() {
     await initSession();
   }, [initSession, isExecutiveMode, sessionToken]);
 
+  const openVoice = useCallback(() => {
+    setIsVoiceOpen(true);
+    if (!sessionToken && !initInFlightRef.current) {
+      void initSession();
+    }
+  }, [sessionToken, initSession]);
+
+  const closeVoice = useCallback(() => {
+    setIsVoiceOpen(false);
+  }, []);
+
   return {
     isOpen,
     isMinimized,
+    isVoiceOpen,
     sessionToken,
     sessionId,
     messages,
@@ -721,6 +734,8 @@ export function useMylaporeChat() {
     openChat,
     closeChat,
     toggleMinimize,
+    openVoice,
+    closeVoice,
     sendMessage,
     selectCategory,
     viewItemDetail,
