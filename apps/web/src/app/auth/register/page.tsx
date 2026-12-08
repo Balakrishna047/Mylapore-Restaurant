@@ -1,14 +1,21 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import GoogleSignInButton from '@/components/GoogleSignInButton';
 import { Lock, Mail, User, Phone, ArrowRight } from 'lucide-react';
 
-export default function RegisterPage() {
+function getSafeRedirectPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/';
+  return raw;
+}
+
+function RegisterFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectTo = getSafeRedirectPath(searchParams.get('next'));
   const { register } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -23,13 +30,16 @@ export default function RegisterPage() {
       setLoading(true);
       setError(null);
       await register({ name, email, phone, password });
-      router.push('/');
+      router.push(redirectTo);
     } catch (err: any) {
       setError(err.message || 'Registration failed');
     } finally {
       setLoading(false);
     }
   };
+
+  const loginHref =
+    redirectTo !== '/' ? `/auth/login?next=${encodeURIComponent(redirectTo)}` : '/auth/login';
 
   return (
     <div className="min-h-screen bg-[#FBF7F0] flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
@@ -126,17 +136,25 @@ export default function RegisterPage() {
         </form>
 
         <GoogleSignInButton
-          onSuccess={() => router.push('/')}
+          onSuccess={() => router.push(redirectTo)}
           onError={(msg) => setError(msg)}
         />
 
         <div className="text-center text-xs text-[#78716C] pt-2">
           Already have an account?{' '}
-          <Link href="/auth/login" className="font-bold text-[#D95338] hover:underline">
+          <Link href={loginHref} className="font-bold text-[#D95338] hover:underline">
             Sign In
           </Link>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#FBF7F0]" />}>
+      <RegisterFormContent />
+    </Suspense>
   );
 }

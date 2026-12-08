@@ -1,14 +1,21 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import GoogleSignInButton from '@/components/GoogleSignInButton';
 import { Lock, Mail, ArrowRight } from 'lucide-react';
 
-export default function LoginPage() {
+function getSafeRedirectPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/';
+  return raw;
+}
+
+function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectTo = getSafeRedirectPath(searchParams.get('next'));
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,13 +28,16 @@ export default function LoginPage() {
       setLoading(true);
       setError(null);
       await login(email, password);
-      router.push('/');
+      router.push(redirectTo);
     } catch (err: any) {
       setError(err.message || 'Login failed');
     } finally {
       setLoading(false);
     }
   };
+
+  const registerHref =
+    redirectTo !== '/' ? `/auth/register?next=${encodeURIComponent(redirectTo)}` : '/auth/register';
 
   return (
     <div className="min-h-screen bg-[#FBF7F0] flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
@@ -103,17 +113,25 @@ export default function LoginPage() {
         </form>
 
         <GoogleSignInButton
-          onSuccess={() => router.push('/')}
+          onSuccess={() => router.push(redirectTo)}
           onError={(msg) => setError(msg)}
         />
 
         <div className="text-center text-xs text-[#78716C] pt-2">
-          Don't have an account?{' '}
-          <Link href="/auth/register" className="font-bold text-[#D95338] hover:underline">
+          Don&apos;t have an account?{' '}
+          <Link href={registerHref} className="font-bold text-[#D95338] hover:underline">
             Create an Account
           </Link>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#FBF7F0]" />}>
+      <LoginFormContent />
+    </Suspense>
   );
 }

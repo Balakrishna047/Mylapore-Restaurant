@@ -10,7 +10,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useLocation } from '@/context/LocationContext';
 import { useToast } from '@/context/ToastContext';
 import { Button } from '@/components/ui/Button';
-import { CreditCard, Clock, MapPin, ArrowRight, Lock, AlertTriangle } from 'lucide-react';
+import GoogleSignInButton from '@/components/GoogleSignInButton';
+import { CreditCard, Clock, MapPin, ArrowRight, Lock, AlertTriangle, ShieldCheck, LogIn } from 'lucide-react';
 import { loadStripe, type Stripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
 import { CheckoutQuoteDto } from '@mylapore/shared-types';
@@ -74,7 +75,7 @@ function StripePayForm({ orderNumber, total }: { orderNumber: string; total: num
 export default function CheckoutPage() {
   const router = useRouter();
   const { cart, refreshCart, appliedCoupon, applyCoupon, removeCoupon } = useCart();
-  const { user } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const { location, orderType: defaultOrderType } = useLocation();
   const toast = useToast();
 
@@ -89,9 +90,8 @@ export default function CheckoutPage() {
   const [tip, setTip] = useState(3.0);
   const [couponCode, setCouponCode] = useState('');
   const [specialInstructions, setSpecialInstructions] = useState('');
-  const [guestName, setGuestName] = useState(user?.name || '');
-  const [guestEmail, setGuestEmail] = useState(user?.email || '');
-  const [guestPhone, setGuestPhone] = useState(user?.phone || '');
+  const [contactPhone, setContactPhone] = useState(user?.phone || '');
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [quote, setQuote] = useState<CheckoutQuoteDto | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(true);
@@ -144,8 +144,22 @@ export default function CheckoutPage() {
   const displayTotal = quote?.total !== undefined ? quote.total : Number((Math.max(0, displaySubtotal - displayDiscount) + displayTax + displayDeliveryFee + tip).toFixed(2));
 
   useEffect(() => {
+    if (user?.phone && !contactPhone) {
+      setContactPhone(user.phone);
+    }
+    if (user?.addresses?.[0]?.street && !location?.address) {
+      const a = user.addresses[0];
+      setDeliveryAddress(`${a.street}, ${a.city}, ${a.state} ${a.zipCode}`);
+    }
+  }, [user, location?.address, contactPhone]);
+
+  useEffect(() => {
     async function fetchQuote() {
-      if (!cart || cart.items.length === 0) return;
+      if (!cart || cart.items.length === 0 || !user) {
+        setQuote(null);
+        setLoadingQuote(false);
+        return;
+      }
       try {
         setLoadingQuote(true);
         const data = await api.getQuote({
@@ -161,8 +175,10 @@ export default function CheckoutPage() {
         setLoadingQuote(false);
       }
     }
-    fetchQuote();
-  }, [cart, orderType, appliedCoupon, tip, deliveryAddress]);
+    if (!authLoading) {
+      fetchQuote();
+    }
+  }, [cart, orderType, appliedCoupon, tip, deliveryAddress, user, authLoading]);
 
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
@@ -185,9 +201,9 @@ export default function CheckoutPage() {
       return;
     }
 
-    // Guests must give a real email: it is how they prove ownership of the order later.
-    if (!user && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim())) {
-      toast.warning('Email Required', 'Please enter the email address for your order confirmation.');
+    if (!user) {
+      toast.warning('Sign In Required', 'Please sign in or create an account to place your order.');
+      router.push('/auth/login?next=/checkout');
       return;
     }
 
@@ -203,9 +219,9 @@ export default function CheckoutPage() {
         couponCode: appliedCoupon || undefined,
         tip,
         specialInstructions,
-        guestName: user ? user.name : guestName.trim() || undefined,
-        guestEmail: user ? user.email : guestEmail.trim(),
-        guestPhone: user ? user.phone : guestPhone.trim() || undefined,
+        guestName: user.name,
+        guestEmail: user.email,
+        guestPhone: (contactPhone || user.phone || '').trim() || undefined,
       });
 
       // Remember this browser's proof of ownership for the order page (guests included).
@@ -245,7 +261,12 @@ export default function CheckoutPage() {
 
       throw new Error('Payment could not be started. Please try again.');
     } catch (err: any) {
-      toast.error('Could not start payment', err.message || 'Please try again.');
+      if (err?.status === 401) {
+        toast.error('Session Expired', 'Please sign in again to place your order.');
+        router.push('/auth/login?next=/checkout');
+      } else {
+        toast.error('Could not start payment', err.message || 'Please try again.');
+      }
       setIsSubmitting(false);
     }
   };
@@ -274,6 +295,112 @@ export default function CheckoutPage() {
           Checkout
         </h1>
 
+        {authLoading ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-7 bg-surface p-8 rounded-2xl border border-border shadow-2xs animate-pulse space-y-4">
+              <div className="h-5 w-48 bg-surface-muted rounded" />
+              <div className="h-24 bg-surface-muted rounded-xl" />
+            </div>
+            <div className="lg:col-span-5 bg-surface p-6 rounded-2xl border border-border shadow-2xs animate-pulse h-64" />
+          </div>
+        ) : !user ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-7">
+              <div className="bg-surface p-6 sm:p-8 rounded-2xl border border-border shadow-sm space-y-5">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5 text-primary" />
+                  </div>
+                  <div>
+                    <h2 className="font-serif font-bold text-xl text-foreground">
+                      Sign in to place your order
+                    </h2>
+                    <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                      Only signed-in customers can complete checkout and place orders so kitchen notifications,
+                      delivery updates, and customer support Cases stay securely linked to your account. Your{' '}
+                      <strong className="text-foreground">
+                        {cart.itemCount} cart item{cart.itemCount === 1 ? '' : 's'}
+                      </strong>{' '}
+                      (${cartSubtotal.toFixed(2)}) will transfer automatically once you sign in.
+                    </p>
+                  </div>
+                </div>
+
+                {authError && (
+                  <div role="alert" className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-xs text-destructive font-medium">
+                    {authError}
+                  </div>
+                )}
+
+                <div className="space-y-3 pt-1">
+                  <GoogleSignInButton
+                    onSuccess={() => {
+                      setAuthError(null);
+                      toast.success('Signed In', 'Your cart is ready for checkout.');
+                    }}
+                    onError={(msg) => setAuthError(msg)}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <Link
+                      href="/auth/login?next=/checkout"
+                      className="inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold uppercase tracking-wider shadow-xs transition-colors min-h-[44px]"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>Sign In with Email</span>
+                    </Link>
+                    <Link
+                      href="/auth/register?next=/checkout"
+                      className="inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl border border-border bg-surface-muted hover:border-accent text-foreground text-xs font-bold uppercase tracking-wider transition-colors min-h-[44px]"
+                    >
+                      <span>Create Account</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5">
+              <div className="bg-surface p-6 rounded-2xl border border-border shadow-md space-y-4">
+                <h3 className="font-serif font-bold text-base text-foreground pb-3 border-b border-border">
+                  Saved Cart Summary ({cart.itemCount} items)
+                </h3>
+                <div className="max-h-60 overflow-y-auto divide-y divide-border pr-1 space-y-2">
+                  {cart.items.map((item: any) => (
+                    <div key={item.id} className="pt-2 flex justify-between items-center text-xs">
+                      <div>
+                        <p className="font-semibold text-foreground">{item.quantity}x {item.name}</p>
+                        <span className="text-[10px] text-muted-foreground">{item.variantName || 'Regular'}</span>
+                      </div>
+                      <span className="font-bold text-primary">${item.totalPrice.toFixed(2)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="border-t border-border pt-3 space-y-1.5 text-xs text-muted-foreground">
+                  <div className="flex justify-between">
+                    <span>Subtotal</span>
+                    <span className="text-foreground">${displaySubtotal.toFixed(2)}</span>
+                  </div>
+                  {displayDiscount > 0 ? (
+                    <div className="flex justify-between text-success font-semibold">
+                      <span>Discount {appliedCoupon ? `(${appliedCoupon})` : ''}</span>
+                      <span>-${displayDiscount.toFixed(2)}</span>
+                    </div>
+                  ) : null}
+                  <div className="flex justify-between">
+                    <span>Estimated Tax (8.25%)</span>
+                    <span className="text-foreground">${displayTax.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between font-serif font-bold text-base text-foreground pt-2 border-t border-border">
+                    <span>Estimated Total</span>
+                    <span className="text-primary">${displayTotal.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           {/* Left Form: Details, Fulfillment, Slot, Payment */}
           <div className="lg:col-span-7 space-y-6">
@@ -375,49 +502,33 @@ export default function CheckoutPage() {
               </div>
             </div>
 
-            {/* Contact Details */}
-            {!user && (
-              <div className="bg-surface p-5 rounded-2xl border border-border shadow-2xs space-y-3">
-                <h3 className="font-serif font-bold text-sm text-foreground uppercase tracking-wider">
-                  3. Customer Information
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-foreground mb-1">Your Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={guestName}
-                      onChange={(e) => setGuestName(e.target.value)}
-                      placeholder="Anand Krishnan"
-                      className="w-full px-3 py-2 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-foreground mb-1">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={guestEmail}
-                      onChange={(e) => setGuestEmail(e.target.value)}
-                      placeholder="customer@example.com"
-                      className="w-full px-3 py-2 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-foreground mb-1">Phone</label>
-                    <input
-                      type="text"
-                      required
-                      value={guestPhone}
-                      onChange={(e) => setGuestPhone(e.target.value)}
-                      placeholder="Phone number"
-                      className="w-full px-3 py-2 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent"
-                    />
-                  </div>
+            {/* Account & Contact Details */}
+            <div className="bg-surface p-5 rounded-2xl border border-border shadow-2xs space-y-3">
+              <h3 className="font-serif font-bold text-sm text-foreground uppercase tracking-wider flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-success" />
+                <span>3. Account & Contact Details</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-surface-muted border border-border">
+                  <span className="block text-[10px] uppercase font-bold text-muted-foreground">Account Name</span>
+                  <span className="font-semibold text-foreground">{user?.name}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-surface-muted border border-border">
+                  <span className="block text-[10px] uppercase font-bold text-muted-foreground">Account Email</span>
+                  <span className="font-semibold text-foreground truncate block">{user?.email}</span>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-foreground mb-1">Delivery Contact Phone</label>
+                  <input
+                    type="tel"
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
+                    placeholder="Phone for delivery updates"
+                    className="w-full px-3 py-2 text-xs bg-surface-muted text-foreground border border-border rounded-xl focus:outline-none focus:border-accent"
+                  />
                 </div>
               </div>
-            )}
+            </div>
 
             {/* Special Instructions */}
             <div className="bg-surface p-5 rounded-2xl border border-border shadow-2xs space-y-2">
@@ -587,6 +698,7 @@ export default function CheckoutPage() {
             </div>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

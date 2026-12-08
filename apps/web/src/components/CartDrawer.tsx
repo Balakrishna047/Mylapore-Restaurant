@@ -3,9 +3,10 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useCart } from '@/context/CartContext';
+import { useAuth } from '@/context/AuthContext';
 import { useLocation } from '@/context/LocationContext';
 import { useToast } from '@/context/ToastContext';
-import { X, Trash2, Plus, Minus, ArrowRight, Snowflake, MapPin, Tag } from 'lucide-react';
+import { X, Trash2, Plus, Minus, ArrowRight, Snowflake, MapPin, Tag, Lock } from 'lucide-react';
 
 export default function CartDrawer() {
   const {
@@ -19,6 +20,7 @@ export default function CartDrawer() {
     removeCoupon,
   } = useCart();
 
+  const { user } = useAuth();
   const { location, openModal: openLocationModal } = useLocation();
   const toast = useToast();
   const [couponCode, setCouponCode] = useState('');
@@ -307,13 +309,19 @@ export default function CartDrawer() {
               </div>
 
               {/* Checkout Button */}
-              <div className="pt-1">
+              <div className="pt-1 space-y-1.5">
+                {!user && (
+                  <p className="text-[11px] text-muted-foreground flex items-center justify-center gap-1.5">
+                    <Lock className="w-3 h-3 text-primary shrink-0" />
+                    <span>Sign in required to place an order — your cart stays saved.</span>
+                  </p>
+                )}
                 <Link
                   href="/checkout"
                   onClick={closeCart}
                   className="w-full py-3.5 bg-primary hover:bg-primary-hover active:scale-[0.98] text-primary-foreground font-bold text-xs uppercase tracking-wider rounded-xl shadow-md flex items-center justify-center gap-2 transition-all min-h-[46px]"
                 >
-                  <span>Proceed to Checkout</span>
+                  <span>{user ? 'Proceed to Checkout' : 'Sign In & Checkout'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>

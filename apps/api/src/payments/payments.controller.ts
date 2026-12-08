@@ -1,8 +1,9 @@
-import { Controller, Get, Post, Body, Headers, HttpCode, Req, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Headers, HttpCode, Req, ForbiddenException, BadRequestException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
-import { ApiTags, ApiOperation } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { StripeAdapter } from './stripe.adapter';
+import { JwtAuthGuard } from '../common/jwt-auth.guard';
 
 @ApiTags('Payments')
 @Controller('payments')
@@ -34,7 +35,9 @@ export class PaymentsController {
    * through a verified Stripe webhook.
    */
   @Post('test-confirm')
-  @ApiOperation({ summary: 'Demo mode only: confirm a simulated (pi_sim_*) payment' })
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Demo mode only: confirm a simulated (pi_sim_*) payment (authenticated users only)' })
   async testConfirm(@Body('paymentIntentId') paymentIntentId: string) {
     if (!this.stripeAdapter.isSimulated()) {
       throw new ForbiddenException('Simulated payment confirmation is disabled when Stripe is configured.');
