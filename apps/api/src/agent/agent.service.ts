@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { OrdersService } from '../orders/orders.service';
+import { OrdersService, AVAILABLE_DELIVERY_SLOTS } from '../orders/orders.service';
 import { SupportService } from '../support/support.service';
 import { OutboxService } from '../integrations/outbox.service';
 import { PolicyService } from '../policy/policy.service';
@@ -11,6 +11,10 @@ import * as crypto from 'crypto';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PREVIEW_SCOPE = 'AGENT_CANCEL_PREVIEW';
+/** IdempotencyRecord scope for "this chat session was shown this order" (see requirePriorReview). */
+const REVIEW_SCOPE = 'AGENT_ORDER_REVIEW';
+/** A review older than this must be repeated before a confirmed cancel/reschedule. */
+const REVIEW_TTL_MS = 15 * 60 * 1000;
 const TERMINAL_ORDER_STATUSES = ['DELIVERED', 'COMPLETED', 'CANCELLED', 'REFUNDED'];
 
 @Injectable()
@@ -177,8 +181,8 @@ export class AgentService {
   }
 
   // ---------------------------------------------------------------------------
-  // Customer-scoped order actions. The gateway key proves the CALLER is Salesforce, not who the customer
-  // is, so every order action must present the customer's email and it must match the order.
+  // Customer-scoped order actions. The controller passes the email of the signed-in user bound to the
+  // verified turn token (never an email supplied in the request), and it must match the order.
   // A mismatch is reported as "not found" (no existence oracle).
   // ---------------------------------------------------------------------------
 
@@ -545,15 +549,18 @@ export class AgentService {
     const mapped = await Promise.all(
       orders.map(async (o: any) => {
         const refundPercentage = await this.policyService.refundPercentFor(o.status);
+        const canReschedule = ['PENDING_PAYMENT', 'PAID', 'CONFIRMED', 'ACCEPTED'].includes(o.status);
         return {
           orderId: o.id,
           orderNumber: o.orderNumber,
           status: o.status,
           deliverySlot: o.deliverySlot,
           eta: o.deliverySlot,
+          suggestedNextSlot: OrdersService.resolveDeliverySlot('next available slot', o.deliverySlot),
+          availableSlots: canReschedule ? [...AVAILABLE_DELIVERY_SLOTS] : [],
           total: o.total,
           currency: 'USD',
-          canReschedule: ['PENDING_PAYMENT', 'PAID', 'CONFIRMED', 'ACCEPTED'].includes(o.status),
+          canReschedule,
           canCancel: refundPercentage !== null,
           refundPercentage: refundPercentage ?? 0,
           items: (o.items || []).map((i: any) => ({
@@ -565,11 +572,59 @@ export class AgentService {
       })
     );
 
+    await this.recordOrderReview(ident, orders);
+
     return {
       success: true,
       authenticated: true,
       orders: mapped
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Two-step confirmation, enforced by the server rather than by the prompt.
+  // getActiveOrders shows the customer each order's status and refund tier; that showing is recorded
+  // against the chat turn. A confirmed cancel/reschedule is accepted only if the same chat session was
+  // shown that order, in the same status, in an EARLIER turn. So the customer must have seen the
+  // consequences and replied in a new message: one (possibly prompt-injected) message cannot look up
+  // and cancel an order in a single turn, and a changed status/refund tier needs a fresh review.
+  // ---------------------------------------------------------------------------
+
+  private reviewKey(sessionId: string, orderId: string) {
+    return `agent-order-review:${sessionId}:${orderId}`;
+  }
+
+  private async recordOrderReview(ident: AgentTurnIdentity, orders: any[]) {
+    for (const o of orders) {
+      const key = this.reviewKey(ident.sessionId, o.id);
+      const responseBody = JSON.stringify({ turnId: ident.turnId, status: o.status, shownAt: new Date().toISOString() });
+      await this.prisma.idempotencyRecord.deleteMany({ where: { key } });
+      try {
+        await this.prisma.idempotencyRecord.create({ data: { key, scope: REVIEW_SCOPE, responseBody, statusCode: 200 } });
+      } catch {
+        // a concurrent call recorded the same review; either row is valid
+      }
+    }
+  }
+
+  private async requirePriorReview(ident: AgentTurnIdentity, order: any, action: 'cancel' | 'reschedule') {
+    const row = await this.prisma.idempotencyRecord.findUnique({ where: { key: this.reviewKey(ident.sessionId, order.id) } });
+    let review: { turnId?: string; status?: string; shownAt?: string } | null = null;
+    try {
+      review = row ? JSON.parse(row.responseBody) : null;
+    } catch {
+      review = null;
+    }
+    const fresh = !!review?.shownAt && Date.now() - new Date(review.shownAt).getTime() <= REVIEW_TTL_MS;
+    if (!review || !fresh || review.status !== order.status || review.turnId === ident.turnId) {
+      throw new ConflictException(
+        `CONFIRMATION_NEEDS_REVIEW: Before you can ${action} order ${order.orderNumber}, call getActiveOrders to show the customer its current status and refund tier, then ask them to confirm. Only call ${action === 'cancel' ? 'cancelOrder' : 'rescheduleOrder'} with confirmation = true after they confirm in their next message.`
+      );
+    }
+  }
+
+  private async consumeReview(ident: AgentTurnIdentity, orderId: string) {
+    await this.prisma.idempotencyRecord.deleteMany({ where: { key: this.reviewKey(ident.sessionId, orderId) } });
   }
 
   async rescheduleOrderForTurn(
@@ -593,18 +648,23 @@ export class AgentService {
       throw new NotFoundException('Order not found or inaccessible');
     }
 
+    await this.requirePriorReview(ident, order, 'reschedule');
+    const resolvedSlot = OrdersService.resolveDeliverySlot(newSlot, order.deliverySlot);
     const updated: any = await this.ordersService.rescheduleOrder(
       order.id,
-      newSlot,
+      resolvedSlot,
       body?.reason || 'Rescheduled via Agentforce concierge'
     );
+    await this.consumeReview(ident, order.id);
     return {
       success: true,
       orderId: updated.id,
       orderNumber: updated.orderNumber,
       status: updated.status,
+      previousDeliverySlot: order.deliverySlot,
       deliverySlot: updated.deliverySlot,
-      message: `Order ${updated.orderNumber} rescheduled to "${updated.deliverySlot}".`
+      availableSlots: [...AVAILABLE_DELIVERY_SLOTS],
+      message: `Order ${updated.orderNumber} rescheduled to delivery slot "${updated.deliverySlot}".`
     };
   }
 
@@ -628,7 +688,9 @@ export class AgentService {
       throw new NotFoundException('Order not found or inaccessible');
     }
 
+    await this.requirePriorReview(ident, order, 'cancel');
     const eligiblePercent = await this.policyService.refundPercentFor(order.status);
+    await this.consumeReview(ident, order.id);
     const cancelled: any = await this.ordersService.cancelOrder(
       order.id,
       body?.reason || 'Customer requested cancellation via Agentforce concierge',

@@ -724,4 +724,39 @@ describe('ChatService (Chat BFF)', () => {
     expect(conn.connected).toBe(true);
     expect(linkAdapter.linkMessagingSessionToCase).toHaveBeenCalledWith('conv-miaw-link-1', '00001059');
   });
+
+  it('suppresses dish recipe cards when Agentforce returns order details for "show all details"', async () => {
+    mockPrisma.menuItem = {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          id: 'item-thali',
+          slug: 'mylapore-grand-weekend-thali-feast',
+          name: 'Mylapore Grand Weekend Thali Feast',
+          description: 'Royal feast',
+          basePrice: 19.99,
+          image: 'thali.jpg',
+          isAvailable: true,
+          dietaryTags: '["VEGETARIAN"]',
+          spiceLevel: 'MEDIUM',
+          isBlastChilled: true,
+          category: { id: 'cat-spec', name: 'Specials', slug: 'specials' }
+        }
+      ])
+    };
+    const orderAgentMock: any = {
+      isConfigured: () => true,
+      sendTurn: jest.fn().mockResolvedValue({
+        text: 'Here are the details for your active order MYL-2026-1006:\nDelivery Slot: Tomorrow, 12:30 PM - 1:30 PM\nItems: 1 x Mylapore Grand Weekend Thali Feast',
+        actionResults: [{ status: 'ACTIVE_LIST', orders: [{ orderNumber: 'MYL-2026-1006' }] }],
+        escalateRequested: false
+      })
+    };
+    const svc = new ChatService(mockPrisma, displayBlockService, policyMock, orderAgentMock, adapterMock);
+    const res = await (svc as any).processTurnIntent('sess-1', 'turn-1', 'req-1', 'show all details', {
+      sessionToken: 't',
+      sessionRef: 'ref',
+      turnToken: 'tok'
+    });
+    expect(res.blocks).toEqual([]);
+  });
 });

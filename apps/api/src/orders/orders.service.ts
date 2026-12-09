@@ -22,6 +22,16 @@ const ALLOWED_STATUS_TRANSITIONS: Record<string, string[]> = {
   COMPLETED: []
 };
 
+/** Standard concrete delivery windows shown across Checkout, Tracking, and Agentforce. */
+export const AVAILABLE_DELIVERY_SLOTS = [
+  'Today, 12:30 PM - 1:30 PM',
+  'Today, 6:00 PM - 7:00 PM',
+  'Tomorrow, 12:30 PM - 1:30 PM',
+  'Tomorrow, 6:00 PM - 7:00 PM'
+] as const;
+
+const FALLBACK_OVERFLOW_SLOT = 'Tomorrow, 8:00 PM - 9:00 PM';
+
 /** Roles allowed to see and act on any order. */
 export const STAFF_ROLES = ['SUPER_ADMIN', 'RESTAURANT_ADMIN', 'KITCHEN_MANAGER', 'DELIVERY_MANAGER', 'CUSTOMER_SUPPORT'];
 
@@ -36,6 +46,61 @@ export interface OrderRequester {
 export class OrdersService implements OnModuleInit, OnModuleDestroy {
   private logger = new Logger(OrdersService.name);
   static readonly ORDER_NUMBER_ATTEMPTS = 8;
+
+  /**
+   * Turns relative/vague phrases ("next slot", "next available slot", "tomorrow evening") into a concrete
+   * delivery window so an order never stores an unscheduled placeholder string.
+   */
+  static resolveDeliverySlot(requestedSlot: string, currentSlot?: string | null): string {
+    const raw = String(requestedSlot || '').trim();
+    if (!raw) {
+      throw new BadRequestException(
+        `Please select a concrete delivery window: ${AVAILABLE_DELIVERY_SLOTS.join(', ')}.`
+      );
+    }
+
+    const lower = raw.toLowerCase();
+    const canonicalExact = AVAILABLE_DELIVERY_SLOTS.find((s) => s.toLowerCase() === lower);
+    if (canonicalExact) return canonicalExact;
+    if (lower === FALLBACK_OVERFLOW_SLOT.toLowerCase()) return FALLBACK_OVERFLOW_SLOT;
+
+    const isRelativeNext =
+      /^(?:the\s+)?next(?:\s+available)?(?:\s+delivery)?\s*(?:slot|window|time|one)?$/i.test(raw) ||
+      /^(?:later(?:\s+(?:slot|today|tomorrow))?|soonest|earliest(?:\s+slot)?|first\s+available(?:\s+slot)?)$/i.test(raw);
+    if (isRelativeNext) {
+      const currentNorm = String(currentSlot || '').trim().toLowerCase();
+      const idx = AVAILABLE_DELIVERY_SLOTS.findIndex((s) => s.toLowerCase() === currentNorm);
+      if (idx >= 0 && idx + 1 < AVAILABLE_DELIVERY_SLOTS.length) {
+        return AVAILABLE_DELIVERY_SLOTS[idx + 1];
+      }
+      if (idx === AVAILABLE_DELIVERY_SLOTS.length - 1) {
+        return FALLBACK_OVERFLOW_SLOT;
+      }
+      return 'Tomorrow, 12:30 PM - 1:30 PM';
+    }
+
+    if (/^tomorrow(?:\s*(?:lunch|afternoon|noon|12:30.*))?$/i.test(raw)) {
+      return 'Tomorrow, 12:30 PM - 1:30 PM';
+    }
+    if (/^tomorrow\s*(?:evening|dinner|night|6\b|6:00)/i.test(raw)) {
+      return 'Tomorrow, 6:00 PM - 7:00 PM';
+    }
+    if (/^(?:today\s*(?:evening|dinner|night)|tonight|6\s*pm\b)/i.test(raw)) {
+      return 'Today, 6:00 PM - 7:00 PM';
+    }
+    if (/^today\s*(?:lunch|afternoon|noon|12:30)/i.test(raw)) {
+      return 'Today, 12:30 PM - 1:30 PM';
+    }
+
+    // Explicit window strings must include a concrete time (e.g. "Friday, 7:00 PM - 8:00 PM").
+    if (/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(raw)) {
+      return raw;
+    }
+
+    throw new BadRequestException(
+      `Please specify a concrete delivery time slot. Available options: ${AVAILABLE_DELIVERY_SLOTS.join(', ')}.`
+    );
+  }
 
   /** Prisma P2002 on the orderNumber column (another checkout took the number first). */
   static isOrderNumberConflict(err: any): boolean {
@@ -476,9 +541,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    const resolvedSlot = OrdersService.resolveDeliverySlot(newSlot, order.deliverySlot);
+
     const updated = await this.prisma.order.update({
       where: { id: orderId },
-      data: { deliverySlot: newSlot },
+      data: { deliverySlot: resolvedSlot },
       include: { items: true, history: true }
     });
 
@@ -486,7 +553,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       data: {
         orderId,
         status: order.status,
-        note: `Delivery slot rescheduled from "${order.deliverySlot}" to "${newSlot}" (${reason || 'Customer requested'})`,
+        note: `Delivery slot rescheduled from "${order.deliverySlot}" to "${resolvedSlot}" (${reason || 'Customer requested'})`,
         createdBy: 'CUSTOMER_PORTAL'
       }
     });

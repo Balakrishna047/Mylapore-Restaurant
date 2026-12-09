@@ -191,6 +191,30 @@ describe('OrdersService (real service)', () => {
     });
   });
 
+  describe('resolveDeliverySlot & rescheduleOrder', () => {
+    it('resolves relative slot requests ("next slot", "next available slot") to concrete delivery windows', () => {
+      expect(OrdersService.resolveDeliverySlot('next slot', 'Today, 12:30 PM - 1:30 PM')).toBe('Today, 6:00 PM - 7:00 PM');
+      expect(OrdersService.resolveDeliverySlot('Next available slot', 'Today, 6:00 PM - 7:00 PM')).toBe('Tomorrow, 12:30 PM - 1:30 PM');
+      expect(OrdersService.resolveDeliverySlot('next available slot', 'Tomorrow, 12:30 PM - 1:30 PM')).toBe('Tomorrow, 6:00 PM - 7:00 PM');
+      expect(OrdersService.resolveDeliverySlot('next slot', 'Next available slot')).toBe('Tomorrow, 12:30 PM - 1:30 PM');
+      expect(OrdersService.resolveDeliverySlot('tomorrow evening', 'Today, 6:00 PM - 7:00 PM')).toBe('Tomorrow, 6:00 PM - 7:00 PM');
+      expect(OrdersService.resolveDeliverySlot('Friday, 7:00 PM - 8:00 PM')).toBe('Friday, 7:00 PM - 8:00 PM');
+      expect(() => OrdersService.resolveDeliverySlot('sometime soon')).toThrow(BadRequestException);
+    });
+
+    it('stores the resolved concrete delivery window when rescheduling an eligible order', async () => {
+      const s = setup();
+      s.prisma.order.findUnique.mockResolvedValue(order({ status: 'PENDING_PAYMENT', deliverySlot: 'Today, 6:00 PM - 7:00 PM' }));
+      await s.service.rescheduleOrder('o1', 'Next available slot', 'Customer asked for next slot');
+      expect(s.prisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'o1' },
+          data: { deliverySlot: 'Tomorrow, 12:30 PM - 1:30 PM' }
+        })
+      );
+    });
+  });
+
   describe('checkKitchenTimeouts', () => {
     it('auto-cancels stale CONFIRMED orders with a forced full refund and retries unfinished refunds', async () => {
       const s = setup();

@@ -473,6 +473,37 @@ export class ChatService {
     return raw.includes('"detailcard"') || raw.includes('"reheatinginstructions"') || raw.includes('"allergens"');
   }
 
+  private hasMenuActionPayload(actionResults: unknown[]): boolean {
+    if (!Array.isArray(actionResults) || actionResults.length === 0) return false;
+    const raw = JSON.stringify(actionResults).toLowerCase();
+    return (
+      raw.includes('"itemadded"') ||
+      raw.includes('"detailcard"') ||
+      raw.includes('"reheatinginstructions"') ||
+      raw.includes('"menuitems"') ||
+      raw.includes('"categoryblock"')
+    );
+  }
+
+  private isOrderManagementReply(query: string, replyText: string, actionResults: unknown[]): boolean {
+    if (this.hasMenuActionPayload(actionResults)) return false;
+    const combined = `${query}\n${replyText}`.toLowerCase();
+    if (
+      /\b(myl-\d{4}-\d+|ord-|order\s*(?:number|status|details?|summary)|pending\s*payment|reschedul|refund\s*eligib|delivery\s*(?:slot|time|window)|your\s+active\s+order)\b/i.test(
+        combined
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^show\s+(?:all\s+)?details?$/i.test(query.trim()) &&
+      /\b(total|status|slot|order)\b/i.test(replyText)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   private async tryPolicyFaqFallback(q: string): Promise<TurnResult | null> {
     if (/(refund policy|cancellation policy|how to cancel|can i get a refund|return policy|cancellation rule|refund rule)/.test(q)) {
       return {
@@ -616,13 +647,17 @@ export class ChatService {
           ? allItems.filter((item) => this.parseList(item.dietaryTags).includes(dietaryFilter!))
           : allItems;
 
-        const cards = this.pickDishCards(pool, query, reply.text, reply.actionResults);
+        const suppressDishCards = this.isOrderManagementReply(query, reply.text, reply.actionResults);
+        const cards = suppressDishCards
+          ? []
+          : this.pickDishCards(pool, query, reply.text, reply.actionResults);
         const detailIntent =
-          /\b(detail|details|ingredient|ingredients|allergen|allergens|allergy|nut|nuts|peanut|peanuts|milk|dairy|gluten|reheat|reheating|spice|nutrition|blast[- ]?chilled|price|cost|how much)\b/i.test(
+          !suppressDishCards &&
+          (/\b(detail|details|ingredient|ingredients|allergen|allergens|allergy|nut|nuts|peanut|peanuts|milk|dairy|gluten|reheat|reheating|spice|nutrition|blast[- ]?chilled|price|cost|how much)\b/i.test(
             q
           ) ||
-          q.startsWith('item:') ||
-          this.hasDetailActionPayload(reply.actionResults);
+            q.startsWith('item:') ||
+            this.hasDetailActionPayload(reply.actionResults));
 
         const blocks: any[] = [];
         if (cards.length === 1 && detailIntent) {
