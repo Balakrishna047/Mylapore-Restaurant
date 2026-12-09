@@ -2,6 +2,7 @@ import { ChatService } from './chat.service';
 import { DisplayBlockService } from './display-block.service';
 import { SalesforceEnhancedChatService } from './salesforce-enhanced-chat.service';
 import { SupportService } from '../support/support.service';
+import { SalesforceAdapter } from '../integrations/salesforce.adapter';
 
 const policyMock: any = {
   getText: jest.fn().mockResolvedValue(null),
@@ -758,5 +759,215 @@ describe('ChatService (Chat BFF)', () => {
       turnToken: 'tok'
     });
     expect(res.blocks).toEqual([]);
+  });
+
+  it('persists executive chat messages (deduped), hides __sys:exec_msg from UI history, and passes prior executive history + active order on reconnect', async () => {
+    const storedTurns: any[] = [
+      {
+        id: 't-1',
+        turnNumber: 1,
+        userQuery: 'I have a payment issue',
+        agentText: 'Created support case 00001059.',
+        turnToken: 'tok-1',
+        createdAt: new Date()
+      }
+    ];
+    mockPrisma.chatTurn.findFirst = jest.fn().mockImplementation(() => {
+      const latest = storedTurns[storedTurns.length - 1];
+      return Promise.resolve(latest ? { turnNumber: latest.turnNumber } : null);
+    });
+    mockPrisma.chatTurn.findMany = jest.fn().mockImplementation(() => Promise.resolve([...storedTurns].reverse()));
+    mockPrisma.chatTurn.create = jest.fn().mockImplementation((args) => {
+      const row = { id: `turn-${args.data.turnNumber}`, createdAt: new Date(), ...args.data };
+      storedTurns.push(row);
+      return Promise.resolve(row);
+    });
+    mockPrisma.order = {
+      findFirst: jest.fn().mockResolvedValue({
+        orderNumber: 'MYL-2026-1006',
+        status: 'PENDING_PAYMENT',
+        deliverySlot: 'Tomorrow, 12:30 PM - 1:30 PM',
+        total: 29.63
+      })
+    };
+    mockPrisma.chatSession.findUnique.mockImplementation(() =>
+      Promise.resolve({
+        id: 'sess-reconn-1',
+        sessionToken: 'reconn-tok',
+        outletId: 'outlet-mylapore-001',
+        status: 'ACTIVE',
+        userId: 'user-1',
+        user: { id: 'user-1', name: 'Balu s', email: 'balu@example.com' },
+        cartToken: 'guest_valid_token_1234567890123456',
+        turns: [...storedTurns].reverse()
+      })
+    );
+
+    const enhancedMock: any = {
+      startExecutiveSession: jest.fn().mockResolvedValue({
+        connected: true,
+        conversationId: '11111111-1111-1111-1111-111111111111',
+        channel: 'Mylapore_Enhanced_Chat',
+        queue: 'Mylapore_Support_Queue'
+      }),
+      sendCustomerMessage: jest.fn().mockResolvedValue({ sent: true, messageId: 'msg-c1' }),
+      pollEntries: jest.fn().mockResolvedValue({
+        connected: true,
+        conversationId: '11111111-1111-1111-1111-111111111111',
+        entries: [
+          {
+            id: 'entry-e1',
+            senderRole: 'EXECUTIVE',
+            senderName: 'Sangamreddi B',
+            text: 'sure i convert it',
+            timestamp: 1000
+          }
+        ]
+      })
+    };
+
+    const richAdapter: any = {
+      ensureAndLinkCaseForMessagingSession: jest.fn().mockResolvedValue({
+        linked: true,
+        caseId: '500gK00001bNg7BQAS',
+        caseNumber: '00001059'
+      })
+    };
+
+    const svc = new ChatService(mockPrisma, displayBlockService, policyMock, agentMock, richAdapter, enhancedMock);
+
+    await svc.sendExecutiveMessage('reconn-tok', 'could you possible cod');
+    await svc.getExecutiveMessages('reconn-tok', 0);
+    // Second poll of same entry must not duplicate __sys:exec_msg
+    await svc.getExecutiveMessages('reconn-tok', 0);
+
+    const execMsgTurns = storedTurns.filter((t) => t.userQuery === '__sys:exec_msg');
+    expect(execMsgTurns).toHaveLength(2);
+
+    const resumed = await svc.createOrResumeSession('reconn-tok');
+    expect(resumed.history).toHaveLength(1);
+    expect(resumed.history[0].userQuery).toBe('I have a payment issue');
+
+    const conn = await svc.connectExecutive('reconn-tok', { reason: 'connect with agent' });
+    expect(conn.connected).toBe(true);
+    expect(enhancedMock.startExecutiveSession).toHaveBeenCalledWith(
+      'sess-reconn-1',
+      expect.objectContaining({
+        customerName: 'Balu s',
+        customerEmail: 'balu@example.com',
+        caseNumber: '00001059',
+        orderSummary: expect.stringContaining('MYL-2026-1006'),
+        summary: expect.stringContaining('[Prev Executive Chat] [Sangamreddi B]: sure i convert it')
+      })
+    );
+    expect(richAdapter.ensureAndLinkCaseForMessagingSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customerName: 'Balu s',
+        orderNumber: 'MYL-2026-1006',
+        caseNumber: '00001059',
+        summary: expect.stringContaining('[Prev Executive Chat] [Customer]: could you possible cod')
+      })
+    );
+  });
+
+  it('SalesforceAdapter syncs MessagingEndUser identity (replacing Guest), ContactId, Case Order_Number__c, and CaseComment', async () => {
+    const origEnv = { ...process.env };
+    process.env.SALESFORCE_ENABLED = 'true';
+    process.env.SALESFORCE_INSTANCE_URL = 'https://mylapore.example.salesforce.com';
+    process.env.SALESFORCE_CLIENT_ID = 'cid';
+    process.env.SALESFORCE_CLIENT_SECRET = 'csec';
+
+    const calls: Array<{ url: string; method: string; body?: any }> = [];
+    const origFetch = global.fetch;
+    global.fetch = jest.fn().mockImplementation(async (url: string, init?: any) => {
+      let parsedBody: any = undefined;
+      if (init?.body) {
+        try {
+          parsedBody = JSON.parse(String(init.body));
+        } catch {
+          parsedBody = String(init.body);
+        }
+      }
+      calls.push({ url: String(url), method: init?.method || 'GET', body: parsedBody });
+      if (String(url).includes('/services/oauth2/token')) {
+        return { ok: true, status: 200, json: async () => ({ access_token: 'sf-tok' }) } as any;
+      }
+      if (String(url).includes('FROM%20Case%20WHERE%20CaseNumber')) {
+        return { ok: true, status: 200, json: async () => ({ records: [{ Id: '500000000000001AAA', CaseNumber: '00001059' }] }) } as any;
+      }
+      if (String(url).includes('FROM%20Contact%20WHERE%20Email')) {
+        return { ok: true, status: 200, json: async () => ({ records: [{ Id: '003000000000001AAA' }] }) } as any;
+      }
+      if (String(url).includes('FROM%20MessagingSession')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            records: [{ Id: '0Mw000000000001AAA', CaseId: null, MessagingEndUserId: '0PA000000000001AAA' }]
+          })
+        } as any;
+      }
+      if (String(url).includes('Order_Number__c')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ records: [{ Id: '500000000000001AAA', Order_Number__c: null, ContactId: null }] })
+        } as any;
+      }
+      return { ok: true, status: 204, json: async () => ({}), text: async () => '' } as any;
+    });
+
+    jest.useFakeTimers();
+    try {
+      const adapter = new SalesforceAdapter();
+      const promise = adapter.ensureAndLinkCaseForMessagingSession({
+        conversationIdentifier: '11111111-1111-1111-1111-111111111111',
+        caseNumber: '00001059',
+        customerEmail: 'balu@example.com',
+        customerName: 'Balu s',
+        orderNumber: 'MYL-2026-1006',
+        reason: 'connect with agent',
+        summary: '[Prev Executive Chat] [Customer]: payment issue'
+      });
+      await jest.advanceTimersByTimeAsync(2000);
+      const res = await promise;
+
+      expect(res).toEqual({ linked: true, caseId: '500000000000001AAA', caseNumber: '00001059' });
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          url: expect.stringContaining('/sobjects/MessagingEndUser/0PA000000000001AAA'),
+          method: 'PATCH',
+          body: { Name: 'Balu s', ContactId: '003000000000001AAA' }
+        })
+      );
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          url: expect.stringContaining('/sobjects/Case/500000000000001AAA'),
+          method: 'PATCH',
+          body: { Order_Number__c: 'MYL-2026-1006', ContactId: '003000000000001AAA' }
+        })
+      );
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          url: expect.stringContaining('/sobjects/CaseComment'),
+          method: 'POST',
+          body: expect.objectContaining({
+            ParentId: '500000000000001AAA',
+            CommentBody: expect.stringContaining('Active Order: MYL-2026-1006')
+          })
+        })
+      );
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          url: expect.stringContaining('/sobjects/MessagingSession/0Mw000000000001AAA'),
+          method: 'PATCH',
+          body: { CaseId: '500000000000001AAA' }
+        })
+      );
+    } finally {
+      jest.useRealTimers();
+      global.fetch = origFetch;
+      process.env = origEnv;
+    }
   });
 });

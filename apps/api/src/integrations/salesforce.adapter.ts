@@ -207,15 +207,119 @@ export class SalesforceAdapter {
     return res.linked;
   }
 
+  private async sfRestFetch(
+    instanceUrl: string,
+    getToken: () => string,
+    refreshToken: () => Promise<string | null>,
+    path: string,
+    init?: RequestInit
+  ): Promise<Response> {
+    let res = await fetch(`${instanceUrl}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${getToken()}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers || {})
+      }
+    });
+    if (res.status === 401) {
+      const fresh = await refreshToken();
+      if (fresh) {
+        res = await fetch(`${instanceUrl}${path}`, {
+          ...init,
+          headers: {
+            Authorization: `Bearer ${fresh}`,
+            'Content-Type': 'application/json',
+            ...(init?.headers || {})
+          }
+        });
+      }
+    }
+    return res;
+  }
+
+  private async syncMessagingIdentityAndCase(
+    sfFetch: (path: string, init?: RequestInit) => Promise<Response>,
+    opts: {
+      messagingEndUserId?: string | null;
+      targetCaseId?: string | null;
+      conversationId: string;
+      customerName: string;
+      customerEmail: string;
+      contactId: string | null;
+      orderNumber: string;
+      reason?: string | null;
+      summary?: string | null;
+    }
+  ): Promise<void> {
+    if (opts.messagingEndUserId && (opts.customerName || opts.contactId)) {
+      const euPayload: Record<string, string> = {};
+      if (opts.customerName) euPayload.Name = opts.customerName;
+      if (opts.contactId) euPayload.ContactId = opts.contactId;
+      const euPatch = await sfFetch(
+        `/services/data/v62.0/sobjects/MessagingEndUser/${opts.messagingEndUserId}`,
+        { method: 'PATCH', body: JSON.stringify(euPayload) }
+      ).catch(() => null);
+      if (euPatch && !euPatch.ok && opts.customerName && opts.contactId) {
+        await sfFetch(`/services/data/v62.0/sobjects/MessagingEndUser/${opts.messagingEndUserId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ Name: opts.customerName })
+        }).catch(() => {});
+      }
+    }
+
+    if (!opts.targetCaseId) return;
+
+    if (opts.orderNumber || opts.contactId) {
+      const q = encodeURIComponent(
+        `SELECT Id, Order_Number__c, ContactId FROM Case WHERE Id = '${opts.targetCaseId}' LIMIT 1`
+      );
+      const caseMetaRes = await sfFetch(`/services/data/v62.0/query/?q=${q}`).catch(() => null);
+      if (caseMetaRes?.ok) {
+        const row = (await caseMetaRes.json())?.records?.[0];
+        const casePatch: Record<string, string> = {};
+        if (opts.orderNumber && !row?.Order_Number__c) casePatch.Order_Number__c = opts.orderNumber;
+        if (opts.contactId && !row?.ContactId) casePatch.ContactId = opts.contactId;
+        if (Object.keys(casePatch).length > 0) {
+          await sfFetch(`/services/data/v62.0/sobjects/Case/${opts.targetCaseId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(casePatch)
+          }).catch(() => {});
+        }
+      }
+    }
+
+    if (opts.summary || opts.reason) {
+      const commentLines = [
+        `[Live Executive Chat Handoff - Conversation ${opts.conversationId}]`,
+        opts.customerName
+          ? `Customer: ${opts.customerName}${opts.customerEmail ? ` (${opts.customerEmail})` : ''}`
+          : null,
+        opts.orderNumber ? `Active Order: ${opts.orderNumber}` : null,
+        opts.reason ? `Reason: ${opts.reason}` : null,
+        opts.summary ? `Context:\n${opts.summary}` : null
+      ].filter(Boolean);
+      await sfFetch('/services/data/v62.0/sobjects/CaseComment', {
+        method: 'POST',
+        body: JSON.stringify({
+          ParentId: opts.targetCaseId,
+          CommentBody: commentLines.join('\n').slice(0, 3900),
+          IsPublished: false
+        })
+      }).catch(() => {});
+    }
+  }
+
   /**
    * Resolves an existing open Support Case (by CaseNumber or verified email) — or creates one Web Chat Case
-   * when none exists — and links it onto Salesforce MessagingSession.CaseId.
+   * when none exists — links it onto MessagingSession.CaseId, updates MessagingEndUser identity, and logs handoff context.
    */
   async ensureAndLinkCaseForMessagingSession(params: {
     conversationIdentifier: string;
     caseNumber?: string | null;
     customerEmail?: string | null;
     customerName?: string | null;
+    orderNumber?: string | null;
     reason?: string | null;
     summary?: string | null;
     allowCreateCase?: boolean;
@@ -234,34 +338,22 @@ export class SalesforceAdapter {
     let token = await this.getOAuthToken();
     if (!instanceUrl || !token) return { linked: false, caseId: null, caseNumber: null };
 
-    const sfFetch = async (path: string, init?: RequestInit): Promise<Response> => {
-      let res = await fetch(`${instanceUrl}${path}`, {
-        ...init,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          ...(init?.headers || {})
-        }
-      });
-      if (res.status === 401) {
-        token = await this.getOAuthToken(true);
-        if (token) {
-          res = await fetch(`${instanceUrl}${path}`, {
-            ...init,
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-              ...(init?.headers || {})
-            }
-          });
-        }
-      }
-      return res;
-    };
+    const sfFetch = (path: string, init?: RequestInit) =>
+      this.sfRestFetch(
+        instanceUrl,
+        () => token!,
+        async () => {
+          token = await this.getOAuthToken(true);
+          return token;
+        },
+        path,
+        init
+      );
 
     try {
       let caseId: string | null = null;
       let resolvedCaseNumber: string | null = null;
+      let contactId: string | null = null;
 
       if (/^\d{5,12}$/.test(safeCaseNum)) {
         const caseQuery = encodeURIComponent(
@@ -276,18 +368,31 @@ export class SalesforceAdapter {
       }
 
       const normEmail = String(params.customerEmail || '').trim().toLowerCase();
-      if (!caseId && normEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+      if (normEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
         const safeEmail = normEmail.replace(/'/g, "\\'");
-        const emailCaseQuery = encodeURIComponent(
-          `SELECT Id, CaseNumber FROM Case WHERE IsClosed = false AND Origin = 'Web Chat' AND SuppliedEmail = '${safeEmail}' ORDER BY CreatedDate DESC LIMIT 1`
+        const contactQuery = encodeURIComponent(
+          `SELECT Id FROM Contact WHERE Email = '${safeEmail}' ORDER BY LastModifiedDate DESC LIMIT 1`
         );
-        const emailCaseRes = await sfFetch(`/services/data/v62.0/query/?q=${emailCaseQuery}`);
-        if (emailCaseRes.ok) {
-          const emailCaseJson: any = await emailCaseRes.json();
-          caseId = emailCaseJson?.records?.[0]?.Id || null;
-          resolvedCaseNumber = emailCaseJson?.records?.[0]?.CaseNumber || null;
+        const contactRes = await sfFetch(`/services/data/v62.0/query/?q=${contactQuery}`).catch(() => null);
+        if (contactRes?.ok) {
+          contactId = (await contactRes.json())?.records?.[0]?.Id || null;
+        }
+
+        if (!caseId) {
+          const emailCaseQuery = encodeURIComponent(
+            `SELECT Id, CaseNumber FROM Case WHERE IsClosed = false AND Origin = 'Web Chat' AND SuppliedEmail = '${safeEmail}' ORDER BY CreatedDate DESC LIMIT 1`
+          );
+          const emailCaseRes = await sfFetch(`/services/data/v62.0/query/?q=${emailCaseQuery}`);
+          if (emailCaseRes.ok) {
+            const emailCaseJson: any = await emailCaseRes.json();
+            caseId = emailCaseJson?.records?.[0]?.Id || null;
+            resolvedCaseNumber = emailCaseJson?.records?.[0]?.CaseNumber || null;
+          }
         }
       }
+
+      const cleanCustomerName = String(params.customerName || '').trim().slice(0, 255);
+      const safeOrderNumber = String(params.orderNumber || '').trim().slice(0, 64);
 
       const msQuery = encodeURIComponent(
         `SELECT Id, CaseId, MessagingEndUserId FROM MessagingSession WHERE Conversation.ConversationIdentifier = '${safeConvId}' LIMIT 1`
@@ -301,6 +406,17 @@ export class SalesforceAdapter {
         if (!msRow?.Id) continue;
 
         if (msRow.CaseId) {
+          await this.syncMessagingIdentityAndCase(sfFetch, {
+            messagingEndUserId: msRow.MessagingEndUserId,
+            targetCaseId: msRow.CaseId,
+            conversationId: safeConvId,
+            customerName: cleanCustomerName,
+            customerEmail: normEmail,
+            contactId,
+            orderNumber: safeOrderNumber,
+            reason: params.reason,
+            summary: params.summary
+          });
           const existingNum = resolvedCaseNumber || (await this.getCaseNumberById(msRow.CaseId));
           return { linked: true, caseId: msRow.CaseId, caseNumber: existingNum };
         }
@@ -313,7 +429,8 @@ export class SalesforceAdapter {
               params.reason ||
               `Customer connected via Enhanced Chat (Conversation ${safeConvId}).`,
             customerEmail: normEmail || 'guest-chat@mylaporeexpress.com',
-            customerName: params.customerName || 'Web Chat Guest',
+            customerName: cleanCustomerName || 'Web Chat Guest',
+            orderNumber: safeOrderNumber || undefined,
             priority: 'Medium'
           });
           if (created.salesforceCaseId) {
@@ -321,6 +438,18 @@ export class SalesforceAdapter {
             resolvedCaseNumber = await this.getCaseNumberById(caseId);
           }
         }
+
+        await this.syncMessagingIdentityAndCase(sfFetch, {
+          messagingEndUserId: msRow.MessagingEndUserId,
+          targetCaseId: caseId,
+          conversationId: safeConvId,
+          customerName: cleanCustomerName,
+          customerEmail: normEmail,
+          contactId,
+          orderNumber: safeOrderNumber,
+          reason: params.reason,
+          summary: params.summary
+        });
 
         if (!caseId) {
           return { linked: false, caseId: null, caseNumber: null };
@@ -348,6 +477,57 @@ export class SalesforceAdapter {
       );
     }
     return { linked: false, caseId: null, caseNumber: null };
+  }
+
+  async addCaseComment(params: {
+    caseId?: string | null;
+    caseNumber?: string | null;
+    commentBody: string;
+  }): Promise<boolean> {
+    if (!this.isEnabled) return false;
+    const body = String(params.commentBody || '').trim();
+    if (!body) return false;
+
+    const instanceUrl = process.env.SALESFORCE_INSTANCE_URL?.replace(/\/+$/, '');
+    let token = await this.getOAuthToken();
+    if (!instanceUrl || !token) return false;
+
+    const sfFetch = (path: string, init?: RequestInit) =>
+      this.sfRestFetch(
+        instanceUrl,
+        () => token!,
+        async () => {
+          token = await this.getOAuthToken(true);
+          return token;
+        },
+        path,
+        init
+      );
+
+    try {
+      let targetCaseId = String(params.caseId || '').trim();
+      const safeCaseNum = String(params.caseNumber || '').trim();
+      if (!targetCaseId && /^\d{5,12}$/.test(safeCaseNum)) {
+        const q = encodeURIComponent(`SELECT Id FROM Case WHERE CaseNumber = '${safeCaseNum}' LIMIT 1`);
+        const qRes = await sfFetch(`/services/data/v62.0/query/?q=${q}`);
+        if (qRes.ok) {
+          targetCaseId = (await qRes.json())?.records?.[0]?.Id || '';
+        }
+      }
+      if (!/^[a-zA-Z0-9]{15,18}$/.test(targetCaseId)) return false;
+
+      const commentRes = await sfFetch('/services/data/v62.0/sobjects/CaseComment', {
+        method: 'POST',
+        body: JSON.stringify({
+          ParentId: targetCaseId,
+          CommentBody: body.slice(0, 3900),
+          IsPublished: false
+        })
+      });
+      return commentRes.ok;
+    } catch {
+      return false;
+    }
   }
 
   async getCaseNumberById(caseId: string): Promise<string | null> {

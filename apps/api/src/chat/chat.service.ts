@@ -1026,6 +1026,42 @@ export class ChatService {
     });
   }
 
+  private async recordSystemTurn(
+    sessionId: string,
+    userQuery: string,
+    agentText: string,
+    fixedTurnToken?: string
+  ): Promise<void> {
+    if (typeof this.prisma.chatTurn?.create !== 'function') return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const latest =
+          typeof this.prisma.chatTurn.findFirst === 'function'
+            ? await this.prisma.chatTurn.findFirst({
+                where: { sessionId },
+                orderBy: { turnNumber: 'desc' },
+                select: { turnNumber: true }
+              })
+            : null;
+        const turnNumber = (latest?.turnNumber || 0) + 1;
+        await this.prisma.chatTurn.create({
+          data: {
+            sessionId,
+            turnNumber,
+            userQuery,
+            agentText: agentText.slice(0, 1500),
+            status: 'COMPLETED',
+            turnToken: fixedTurnToken || this.generateTurnToken(sessionId, turnNumber)
+          }
+        });
+        return;
+      } catch (err: any) {
+        if (err?.code === 'P2002' && attempt < 2) continue;
+        return;
+      }
+    }
+  }
+
   private scheduleExecutiveCaseLink(params: {
     sessionId: string;
     conversationId: string;
@@ -1033,6 +1069,7 @@ export class ChatService {
     inferredCase: string | null;
     customerEmail: string | null;
     customerName: string | null;
+    orderNumber?: string | null;
     reason: string;
     summary: string | null;
   }) {
@@ -1044,24 +1081,18 @@ export class ChatService {
           caseNumber: params.inferredCase,
           customerEmail: params.customerEmail,
           customerName: params.customerName,
+          orderNumber: params.orderNumber ?? null,
           reason: params.reason,
           summary: params.summary,
           allowCreateCase: true
         })
         .then(async (linkRes: any) => {
           if (linkRes?.caseNumber && linkRes.caseNumber !== params.inferredCase) {
-            await this.prisma.chatTurn
-              ?.create?.({
-                data: {
-                  sessionId: params.sessionId,
-                  turnNumber: params.nextTurnNumber,
-                  userQuery: '__sys:executive_case',
-                  agentText: `Linked Support Case ${linkRes.caseNumber}`,
-                  status: 'COMPLETED',
-                  turnToken: this.generateTurnToken(params.sessionId, params.nextTurnNumber)
-                }
-              })
-              .catch(() => {});
+            await this.recordSystemTurn(
+              params.sessionId,
+              '__sys:executive_case',
+              `Linked Support Case ${linkRes.caseNumber}`
+            );
           }
         })
         .catch(() => {});
@@ -1080,7 +1111,7 @@ export class ChatService {
       where: { sessionToken },
       include: {
         user: { select: { id: true, email: true, name: true } },
-        turns: { orderBy: { turnNumber: 'desc' }, take: 25 }
+        turns: { orderBy: { turnNumber: 'desc' }, take: 40 }
       }
     });
     if (!session) {
@@ -1097,13 +1128,39 @@ export class ChatService {
       };
     }
 
-    const visibleTurns = [...(session.turns || [])]
-      .reverse()
-      .filter((t: any) => !String(t?.userQuery || '').startsWith('__sys:'));
+    const activeOrder =
+      session.userId && typeof this.prisma.order?.findFirst === 'function'
+        ? await this.prisma.order
+            .findFirst({
+              where: {
+                userId: session.userId,
+                status: { notIn: ['DELIVERED', 'COMPLETED', 'CANCELLED', 'REFUNDED'] }
+              },
+              orderBy: { createdAt: 'desc' },
+              select: { orderNumber: true, status: true, deliverySlot: true, total: true }
+            })
+            .catch(() => null)
+        : null;
 
-    const recentSummary = visibleTurns
-      .slice(-6)
-      .map((t: any) => `User: ${t.userQuery}${t.agentText ? `\nBot: ${t.agentText.slice(0, 180)}` : ''}`)
+    const orderSummary = activeOrder
+      ? `${activeOrder.orderNumber} (${activeOrder.status}, Slot: ${activeOrder.deliverySlot}, Total: $${Number(activeOrder.total).toFixed(2)})`
+      : null;
+
+    const contextTurns = [...(session.turns || [])]
+      .reverse()
+      .filter(
+        (t: any) =>
+          !String(t?.userQuery || '').startsWith('__sys:') ||
+          t?.userQuery === '__sys:exec_msg'
+      );
+
+    const recentSummary = contextTurns
+      .slice(-12)
+      .map((t: any) =>
+        t?.userQuery === '__sys:exec_msg'
+          ? `[Prev Executive Chat] ${String(t.agentText || '').slice(0, 260)}`
+          : `User: ${t.userQuery}${t.agentText ? `\nBot: ${String(t.agentText).slice(0, 240)}` : ''}`
+      )
       .join('\n');
 
     const inferredCase =
@@ -1115,6 +1172,7 @@ export class ChatService {
       customerName: session.user?.name ?? null,
       customerEmail: session.user?.email ?? null,
       caseNumber: inferredCase,
+      orderSummary,
       reason: body?.reason || 'Customer requested to connect with a live customer executive.',
       summary: recentSummary || null
     });
@@ -1127,6 +1185,7 @@ export class ChatService {
         inferredCase,
         customerEmail: session.user?.email ?? null,
         customerName: session.user?.name ?? null,
+        orderNumber: activeOrder?.orderNumber ?? null,
         reason: body?.reason || 'Customer requested to connect with a live customer executive.',
         summary: recentSummary || null
       });
@@ -1152,10 +1211,12 @@ export class ChatService {
     if (!this.enhancedChatService) {
       throw new BadRequestException('Enhanced Chat is not configured.');
     }
-    const res = await this.enhancedChatService.sendCustomerMessage(session.id, message.trim());
+    const trimmed = message.trim();
+    const res = await this.enhancedChatService.sendCustomerMessage(session.id, trimmed);
     if (!res.sent) {
       throw new BadRequestException('No active live customer executive session. Please reconnect first.');
     }
+    await this.recordSystemTurn(session.id, '__sys:exec_msg', `[Customer]: ${trimmed}`);
     return res;
   }
 
@@ -1170,17 +1231,79 @@ export class ChatService {
     if (!this.enhancedChatService) {
       return { connected: false, conversationId: null, entries: [] };
     }
-    return this.enhancedChatService.pollEntries(session.id, afterTimestamp);
+    const polled = await this.enhancedChatService.pollEntries(session.id, afterTimestamp);
+    const execEntries = Array.isArray(polled?.entries)
+      ? polled.entries.filter((e: any) => e?.senderRole === 'EXECUTIVE' && e?.id && e?.text)
+      : [];
+
+    if (execEntries.length > 0 && typeof this.prisma.chatTurn?.findMany === 'function') {
+      const existing = await this.prisma.chatTurn
+        .findMany({
+          where: { sessionId: session.id, userQuery: '__sys:exec_msg' },
+          orderBy: { turnNumber: 'desc' },
+          take: 50,
+          select: { turnToken: true }
+        })
+        .catch(() => []);
+      const seenTokens = new Set((existing || []).map((r: any) => r?.turnToken).filter(Boolean));
+      for (const entry of execEntries) {
+        const tokenKey = `exec:${entry.id}`;
+        if (seenTokens.has(tokenKey)) continue;
+        seenTokens.add(tokenKey);
+        await this.recordSystemTurn(
+          session.id,
+          '__sys:exec_msg',
+          `[${entry.senderName || 'Executive'}]: ${entry.text}`,
+          tokenKey
+        );
+      }
+    }
+
+    return polled;
   }
 
   async disconnectExecutive(sessionToken: string) {
     const session = await this.prisma.chatSession.findUnique({
       where: { sessionToken },
-      select: { id: true }
+      select: { id: true, execStartedAt: true }
     });
     if (!session) {
       throw new NotFoundException('Chat session not found.');
     }
+
+    const adapter: any = this.salesforceAdapter;
+    if (
+      typeof adapter?.addCaseComment === 'function' &&
+      typeof this.prisma.chatTurn?.findMany === 'function'
+    ) {
+      void (async () => {
+        const turns = await this.prisma.chatTurn
+          .findMany({
+            where: { sessionId: session.id },
+            orderBy: { turnNumber: 'desc' },
+            take: 40
+          })
+          .catch(() => []);
+        const inferredCase = this.extractCaseNumberFromTurns(turns || []);
+        const startedMs = session.execStartedAt ? new Date(session.execStartedAt).getTime() : 0;
+        const execMsgs = [...(turns || [])]
+          .reverse()
+          .filter(
+            (t: any) =>
+              t?.userQuery === '__sys:exec_msg' &&
+              t?.agentText &&
+              (!startedMs || !t?.createdAt || new Date(t.createdAt).getTime() >= startedMs - 5000)
+          );
+        if (inferredCase && execMsgs.length > 0) {
+          const transcript = execMsgs.map((m: any) => m.agentText).join('\n');
+          await adapter.addCaseComment({
+            caseNumber: inferredCase,
+            commentBody: `[Live Executive Chat Transcript]\n${transcript}`
+          });
+        }
+      })().catch(() => {});
+    }
+
     if (!this.enhancedChatService) {
       return { closed: true };
     }

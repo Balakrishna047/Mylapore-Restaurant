@@ -8,6 +8,7 @@ export interface EnhancedChatStartParams {
   customerEmail?: string | null;
   summary?: string | null;
   caseNumber?: string | null;
+  orderSummary?: string | null;
   reason?: string | null;
 }
 
@@ -289,6 +290,7 @@ export class SalesforceEnhancedChatService {
         `Customer: ${params.customerName || 'Guest Customer'}`,
         params.customerEmail ? `Email: ${params.customerEmail}` : null,
         params.caseNumber ? `Support Case #: ${params.caseNumber}` : null,
+        params.orderSummary ? `Active Order: ${params.orderSummary}` : null,
         params.reason ? `Request: ${params.reason}` : null,
         params.summary ? `Recent Context:\n${params.summary}` : null
       ].filter(Boolean);
